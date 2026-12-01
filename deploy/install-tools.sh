@@ -11,6 +11,10 @@ wanted="$GITNEXUS_VERSION $version $arch"
 matches() {
   [ -x "$1/bin/node" ] && [ -x "$1/bin/gitnexus" ] && [ -f "$1/.installed" ] || return 1
   marker=$(cat "$1/.installed")
+  # 宿主机快照已在应用镜像以服务 UID 完成索引测试；它有独立的 Node 补丁版本。
+  case "$marker" in
+    "$GITNEXUS_VERSION v"*\ "$arch host") return 0 ;;
+  esac
   { [ "$marker" = "$wanted" ] || [ "$marker" = "$GITNEXUS_VERSION $version" ]; } &&
     [ "$("$1/bin/node" -p 'process.version+" "+process.arch')" = "$version $arch" ]
 }

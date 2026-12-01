@@ -67,7 +67,7 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/elk-mcp"
 mkdir -p "$PKG/config"
-cp deploy/docker-compose.yml deploy/Caddyfile deploy/docker-up.sh deploy/docker-up.ps1 deploy/check-storage.sh deploy/storage_check.py \
+cp deploy/docker-compose.yml deploy/Caddyfile deploy/docker-up.sh deploy/docker-up.ps1 deploy/check-storage.sh deploy/storage_check.py deploy/host-reuse.sh deploy/host_indexes.py \
    deploy/install-tools.sh deploy/activate-tools.py deploy/docker-migrate.sh deploy/docker-migrate.py "$PKG/"
 cp deploy/config/envs.example.json deploy/config/tokens.example.json "$PKG/config/"
 # 模板里预填本次镜像：首次部署复制 .env 后直接可用

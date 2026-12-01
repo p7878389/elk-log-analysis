@@ -1,6 +1,8 @@
 """Validate staged native modules in the application image, then switch the tools link."""
 import fcntl
 import os
+import json
+import shutil
 from pathlib import Path
 import sys
 import subprocess
@@ -52,6 +54,45 @@ def activate():
     print("GITNEXUS_INSTALLED", version)
 
 
+def import_host(version):
+    if any(Path(p).exists() for p in ("current", "pending", "legacy-current")):
+        print("优先使用现有工具卷")
+        return
+    package = Path("/host/package").resolve()
+    meta = json.loads((package / "package.json").read_text())
+    if meta.get("name") != "gitnexus" or meta.get("version") != version:
+        raise ValueError("宿主机 GitNexus 版本不匹配")
+    entry = meta["bin"]
+    entry = Path(entry["gitnexus"] if isinstance(entry, dict) else entry)
+    if entry.is_absolute() or ".." in entry.parts:
+        raise ValueError("无效的包入口")
+    # npm 全局包内的相对链接必须在复制后仍指向同一棵目录树。
+    for path in package.rglob("*"):
+        if path.is_symlink() and (Path(os.readlink(path)).is_absolute()
+                                  or not path.resolve().is_relative_to(package)):
+            raise ValueError("包引用了外部依赖目录")
+    candidate = Path(tempfile.mkdtemp(prefix="release.", dir="."))
+    try:
+        candidate.chmod(0o755)
+        dest = candidate / "lib/node_modules/gitnexus"
+        shutil.copytree(package, dest, symlinks=True)
+        binaries = candidate / "bin"
+        binaries.mkdir()
+        node = binaries / "node"
+        shutil.copy2("/host/node", node)
+        (binaries / "gitnexus").symlink_to(Path("../lib/node_modules/gitnexus") / entry)
+        runtime = subprocess.check_output([str(node.resolve()), "-p", "process.version+' '+process.arch"],
+                                          user=10001, group=10001, extra_groups=[], text=True, timeout=10).strip()
+        (candidate / ".installed").write_text(f"{version} {runtime} host\n")
+        Path("pending").write_text(candidate.name)
+        activate()
+    except Exception:
+        if not Path("current").exists():
+            Path("pending").unlink(missing_ok=True)
+            shutil.rmtree(candidate)
+        raise
+
+
 def replace_link(path, target):
     staged = Path(".switch-link")
     staged.unlink(missing_ok=True)
@@ -68,5 +109,7 @@ if __name__ == "__main__":
                 sys.exit("没有可恢复的已验证版本")
             replace_link(Path("current"), Path("previous").resolve().name)
             Path("pending").unlink(missing_ok=True)
+        elif sys.argv[1:2] == ["--import-host"]:
+            import_host(sys.argv[2])
         else:
             activate()

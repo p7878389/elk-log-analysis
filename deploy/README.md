@@ -115,6 +115,10 @@ ELK_CADDY_DIR=/srv/elk-mcp/caddy
 - 可配置 `ELK_GITNEXUS_VERSION`、`ELK_NODE_IMAGE` 与 `ELK_NPM_REGISTRY`。首次安装或换版本需要能访问镜像仓库和 npm。已有工具卷且显式要求沿用时设置 `ELK_SKIP_GITNEXUS_INSTALL=1`，仍会检查实际可执行文件。
 - 升级后若要恢复上一版，在部署目录设置 `ELK_SKIP_GITNEXUS_INSTALL=1`，执行 `docker compose run --rm --no-deps gitnexus-activate python /deploy/activate-tools.py --rollback`，再执行 `docker compose restart elk-mcp`。确认历史索引查询正常后再决定下一次升级。索引与工具分卷存放。
 
+**Linux 宿主机复用**。用 `./docker-up.sh` 部署时，已有工具卷优先。空卷会尝试从部署用户的 PATH 定位 Node 和 GitNexus；sudo 或 nvm 改变 PATH 时，在 .env 设置 `ELK_HOST_NODE` 和 `ELK_HOST_GITNEXUS`。后者支持启动文件、npm 全局前缀或包目录。脚本只读挂载候选，将目标版本的独立 npm 包及 Node 复制到工具卷，在应用镜像内用服务 UID 建立临时索引。验证失败会回退到正常安装。成功时可省去 npm 下载和原生模块编译；Compose 仍使用 Node 初始化镜像。导入后的 Node 是快照，宿主机更新 Node 不会自动替换它。已有卷需要恢复按容器 Node 版本管理时，可切换至新的工具卷。
+
+启动后脚本还会读取部署用户的 `${GITNEXUS_HOME:-$HOME/.gitnexus}/registry.json`。对已通过 `ELK_REPOS_DIR` 或 `ELK_DATA_DIR/cache/worktrees` 映射的同一仓库，检查原地 .gitnexus、HEAD、索引提交及已跟踪文件状态，先在临时登记表执行图查询，再用 `gitnexus index` 登记。已有登记、名称冲突、外置索引和未挂载的个人仓库会跳过。Docker 命名卷继续沿用卷内索引；macOS、Windows 和直接运行 Compose 的部署继续走原有工具卷流程。
+
 **手动部署**（在部署目录中）：
 
 ```bash

@@ -80,6 +80,7 @@ ensure_image() {
 }
 
 . ./check-storage.sh
+. ./host-reuse.sh
 
 # 在镜像内运行 gen-token：宿主机不需要 Python；token 只在终端显示这一次
 gen_admin_token() {
@@ -156,6 +157,7 @@ cmd_up() {
   before=$(docker compose ps -q elk-mcp)
   old=""
   if [ -n "$before" ]; then old=$(docker exec "$before" readlink -f /opt/gitnexus/current); fi
+  import_host_tools
   ADMIN_TOKEN=""
   if [ -z "$(env_get ELK_HTTP_TOKENS)" ] && [ ! -f config/tokens.json ]; then
     registered=$(docker compose run --rm --no-deps -T elk-mcp python -c 'import os; print(int(os.path.isfile(os.environ["ELK_HTTP_TOKENS_FILE"])))')
@@ -167,6 +169,7 @@ cmd_up() {
     [ "$new" = "$old" ] || docker compose restart elk-mcp
   fi
   wait_healthy
+  reuse_host_indexes
   addr=$(docker compose port elk-mcp 8765)
   echo
   scheme=http
