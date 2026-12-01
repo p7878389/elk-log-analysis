@@ -1,0 +1,4 @@
+services:
+  elk-mcp:
+    volumes:
+      - ../scripts/ui:/app/scripts/ui:ro

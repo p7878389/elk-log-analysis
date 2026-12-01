@@ -9,7 +9,29 @@
 
 - 服务端**只用 Python 标准库**，因此可以用 Docker 部署（任何能跑 Docker 的系统），也可以直接用 Python 3.8+ 在 Linux、macOS、Windows 上运行。
 - 与本地 stdio 版（`scripts/mcp_server.py`）共用同一套工具实现，行为一致。
-- 鉴权：每个成员一个 token，服务端只保存 sha256。可以按成员开关生产权限（`prod`）和修复权限（`admin`），修改后自动生效，不用重启。
+- 鉴权：每个成员一个 token，服务端只保存 sha256。可以按成员开关生产权限（`prod`）和修复权限（`admin`），文件配置支持热加载；环境变量变更需重建容器。
+
+## 控制台访问与管理员登录
+
+| 部署方式 | 浏览器地址 |
+| --- | --- |
+| 默认 Docker 端口，在服务器本机打开浏览器 | `http://127.0.0.1:8765/admin/` |
+| 服务器只监听回环，从办公电脑访问 | 执行 `ssh -L 18765:127.0.0.1:8765 user@服务器`，再打开 `http://127.0.0.1:18765/admin/` |
+| Caddy 或外部 HTTPS 反代 | `https://<实际域名>/admin/` |
+| 已显式发布端口的内网服务器 | `http://<服务器内网地址>:<宿主机端口>/admin/`，直接配置 TLS 时使用 HTTPS |
+
+1. 打开页面，在 **管理员 Bearer Token** 输入框粘贴原始 token（如 `elk_…`），点击 **验证并进入控制台**。页面会在当前标签页的会话存储中保存 token，退出登录会清除它。AI 客户端使用同一服务的 `/mcp`，健康检查使用 `/healthz`。
+2. 全新部署时，按下节运行启动脚本。如果尚未配置环境变量成员表且没有旧版配置文件，脚本会生成具名管理员并一次性显示原始 token。已有成员配置时，使用其中启用的具名管理员。只有普通成员或遗失原始 token 时，在服务器运行第 2 节的 `gen-token` 命令，为新成员设置 JSON 布尔值 `"admin": true`，保留原成员并按配置来源重新加载；旧摘要无法还原原始 token。
+3. 管理写操作需要浏览器的实际 Origin。例如上述 SSH 转发可设 `ELK_HTTP_ADMIN_ORIGIN=http://127.0.0.1:18765`，域名反代可设 `ELK_HTTP_ADMIN_ORIGIN=https://<实际域名>`。填写协议、主机及非默认端口，省略 `/admin/`。更新部署目录的 `.env` 后重新运行启动脚本。
+
+**旧 token 能否继续用？** 可以，条件是服务仍能加载同一 SHA-256 成员记录，且记录处于启用状态。升级前保留 `.env` 中的 `ELK_HTTP_TOKENS`、挂载的 `config/tokens.json` 和原 `/data` 卷中的 `tokens.json`。默认 Docker 配置会合并这三个来源；自定义 `ELK_HTTP_TOKENS_FILE` 时核对实际路径与挂载。普通成员原有 MCP 权限继续有效；登录网页另需具名且 `admin: true`。调整权限时修改原条目，避免同一摘要在多个来源重复。
+
+| 现象 | 检查项 |
+| --- | --- |
+| 页面 404 | 确认镜像包含控制台，反代转发了 `/admin/` 与 `/api/admin/`，且 `ELK_HTTP_ADMIN_UI` 已启用 |
+| 登录返回 401 | 检查输入的是原始 token，确认成员记录已加载且未停用 |
+| 登录返回 403 | 检查具名成员是否具有 `admin: true` |
+| 登录成功但写操作返回 403 | 检查浏览器 Origin 与服务配置，以及操作所需的生产或源码权限 |
 
 ## 1. 服务端部署
 
@@ -30,11 +52,11 @@ deploy/build-image.sh --save                      # 导出镜像包，适合服�
 deploy/build-image.sh --image registry.example.com/ops/elk-mcp --push   # 推送到镜像仓库
 ```
 
-- 镜像只含 Python 服务与 git（约 150MB），构建很快；源码定位所需的 node + gitnexus 在服务器上由 compose 安装，见下方「gitnexus」。
+- 镜像只含 Python 服务、前端静态文件与 git；源码定位所需的 node + gitnexus 在服务器上由 compose 安装，见下方「gitnexus」。
 - 默认为 `linux/amd64` 构建（Apple Silicon 开发机也能给 x86 服务器出镜像）；ARM 服务器加 `--platform linux/arm64`。
 - 标签默认是 `<提交短哈希>`（有未提交改动时加 `-dirty`），同时打 `latest` 标签；镜像带 OCI 标签 `org.opencontainers.image.revision`，可追溯到源码提交。
 - 产物都在 `dist/`：部署包 `elk-mcp-deploy-<标签>.tar.gz`（docker-compose.yml、`.env.example`、config 模板、Caddyfile、启动脚本，**不含**任何凭据），`--save` 时另有镜像包 `elk-mcp-image-<标签>.tar.gz`。部署包里的 `.env.example` 已预填本次的 `ELK_IMAGE`。
-- 只改 `scripts/` 时会复用已缓存的依赖层（apt），几秒即可完成。
+- 只改 `scripts/` 时会复用已缓存的依赖层（apt），无需重新安装系统软件包。
 
 **② 服务器上部署**：把部署包（和镜像包）拷到服务器，解压到部署目录。部署包只有模板，覆盖解压不会冲掉已有的 `.env` 和 `config/*.json`。所有配置都写在部署目录的 `.env` 里（环境变量），见下方「配置」。
 
@@ -43,7 +65,7 @@ sudo tar -xzf elk-mcp-deploy-<标签>.tar.gz -C /opt && cd /opt/elk-mcp
 sudo ./docker-up.sh --load /tmp/elk-mcp-image-<标签>.tar.gz   # 首次：载入镜像，创建 .env 后退出
 sudo ./docker-up.sh                                            # 填好后：生成管理员 token、启动、等待就绪
 sudo ./docker-up.sh --image registry.example.com/ops/elk-mcp:<哈希>   # 用镜像仓库时改用 --image
-sudo ./docker-up.sh status | logs | down
+sudo ./docker-up.sh status                                    # 查看状态；另可单独执行 logs 或 down
 ```
 
 一键脚本第一次运行会从模板创建 `.env` 然后退出，填好后再运行：检查 ELK 环境已配置，镜像不在本机时从镜像仓库拉取，安装 gitnexus（见下方，版本没变时跳过）并在容器内校验，还没有成员 token 时生成一个管理员 token（只显示这一次，sha256 写入 `.env` 的 `ELK_HTTP_TOKENS`），后台启动并等待 `/healthz` 就绪。`--load` 会把 `ELK_IMAGE` 设为镜像包里的镜像；`--image`、`--tls`（同时启动 Caddy）、`--publish 8765`（内网直连）会写进 `.env`（`ELK_IMAGE`、`COMPOSE_PROFILES`、`ELK_HTTP_PUBLISH`），以后直接 `docker compose up -d` 也沿用同样的设置。
@@ -64,13 +86,15 @@ Windows（Docker Desktop）在部署目录用 PowerShell 运行 `docker-up.ps1`�
 
 也可以继续用文件：`config/envs.json`（环境；密码可直接写明文，也可写 `env:变量名` 引用 `.env` 中的值）和 `config/tokens.json`（成员 token）。两种方式同时存在时，ELK 环境以环境变量为准（`.env` 中留着 `ELK_ENVS` / `ELK_ENVIRONMENTS` 时 `envs.json` 不生效，用文件时要注释掉模板里的这几行），成员 token 合并生效。通过管理控制台新增的成员写入数据卷中的 `/data/tokens.json`，权限为 `0600`，修改后即时生效。已有 `/config/tokens.json` 与环境变量作为只读来源合并展示；只读配置可在控制台生成修改片段。
 
+主容器以 UID 10001 在 `/app` 运行。Compose 移除主容器的 Linux capabilities 并禁止进程通过执行文件获得额外权限；数据与仓库目录需对该 UID 可写。健康检查在容器内直接启动 Python，按服务端证书配置选择 HTTP 或 HTTPS。两个启动脚本直接等待容器的健康状态。主应用根文件系统只读，临时缓存写入 /tmp。可在 .env 设置 ELK_MEM_LIMIT、ELK_PIDS_LIMIT 及 ELK_INSTALL_MEM_LIMIT；未配置时沿用 Docker 资源限制。
+
 **存储目录**：默认都用 Docker 数据卷（`docker volume ls` 中的 `elk-mcp_*`），在 `.env` 中写宿主机绝对路径即可改到指定磁盘：
 
 | 变量 | 容器内 | 内容 | 默认数据卷 |
 |---|---|---|---|
 | `ELK_REPOS_DIR` | `/repos` | GitLab clone 下来的仓库（部分 clone） | `elk-mcp_elk-repos` |
-| `ELK_DATA_DIR` | `/data` | `cache/worktrees` 下的分支只读副本与 GitNexus 索引（每个仓库约 0.5G，占用最大）、同步与索引日志、调用日志 `cache/mcp.log`、索引登记表 `gitnexus/` | `elk-mcp_elk-data` |
-| `ELK_GITNEXUS_TOOLS_DIR` | `/opt/gitnexus` | `gitnexus-install` 安装的 node + gitnexus（约 300MB） | `elk-mcp_gitnexus-tools` |
+| `ELK_DATA_DIR` | `/data` | `cache/worktrees` 下的分支只读副本与 GitNexus 索引（占用随仓库规模变化）、同步与索引日志、调用日志 `cache/mcp.log`、索引登记表 `gitnexus/` | `elk-mcp_elk-data` |
+| `ELK_GITNEXUS_TOOLS_DIR` | `/opt/gitnexus` | `gitnexus-install` 安装的 Node、GitNexus 和原生依赖；升级期间还需容纳候选与上一版 | `elk-mcp_gitnexus-tools` |
 | `ELK_CADDY_DIR` | Caddy 的 `/data` | 自动申请的 HTTPS 证书（`--tls` 时） | `elk-mcp_caddy-data` |
 
 例如全部放到 `/srv/elk-mcp` 下：
@@ -82,15 +106,14 @@ ELK_GITNEXUS_TOOLS_DIR=/srv/elk-mcp/gitnexus-tools
 ELK_CADDY_DIR=/srv/elk-mcp/caddy
 ```
 
-`sudo ./docker-up.sh` 会创建这些目录，并把 `ELK_REPOS_DIR`、`ELK_DATA_DIR` 授权给容器用户 uid 10001（另外两个由以 root 运行的容器写入）。改目录后原数据卷中的内容不会自动迁移：仓库重新同步、gitnexus 重新安装、索引重新构建；需要保留时先停服务，再把 `docker volume inspect elk-mcp_elk-data` 显示的 Mountpoint 下的内容复制到新目录。
+`sudo ./docker-up.sh` 会创建这些目录，并把 `ELK_REPOS_DIR`、`ELK_DATA_DIR` 授权给容器用户 uid 10001（另外两个由以 root 运行的容器写入）。改目录后原数据卷中的内容不会自动迁移：仓库重新同步、gitnexus 重新安装、索引重新构建；需要保留时先确认旧容器的实际挂载，再停服并成对迁移数据与仓库目录，保留权限、链接和原备份，检查历史仓库与索引可读后再切换。
 
 **gitnexus**（`code_*` 源码定位与 `/gitnexus/mcp`）：默认服务器上没有 node / gitnexus，由 `docker-compose.yml` 中的一次性服务 `gitnexus-install` 安装，不需要单独配置：
 
 - `gitnexus-install` 用官方 `node:22-bookworm` 镜像执行 `npm install -g gitnexus@<版本>`，连同 node 一起装进数据卷 `elk-mcp_gitnexus-tools`。elk-mcp 等它成功结束后才启动，只读挂载到 `/opt/gitnexus`，并在 compose 中设置 `ELK_CODE_GITNEXUS`、`ELK_GITNEXUS_MCP=1`（node 取同一目录下的 `bin/node`；镜像本身只约定 `ELK_CODE_ROOT=/repos`、`GITNEXUS_HOME=/data/gitnexus`）。node 镜像与 elk-mcp 镜像同为 Debian bookworm，安装时编译的原生模块可以直接运行。
-- 首次安装需要几分钟，`docker-up.sh` 会实时显示 npm 输出，装完在容器里实际运行一次 `gitnexus --version` 校验。之后每次启动时版本与 node 都没变就直接跳过；先装到临时目录再整体替换，安装失败不会破坏已有版本。
-- `.env` 可设置 `ELK_GITNEXUS_VERSION`（默认 1.6.12）、`ELK_NODE_IMAGE`（默认 `node:22-bookworm`）、`ELK_NPM_REGISTRY`（国内可用 `https://registry.npmmirror.com`）。改版本后运行 `./docker-up.sh`，装好新版本会自动重启 elk-mcp；直接用 `docker compose up -d` 时需再执行 `docker compose restart elk-mcp`。
-- 需要服务器能访问 Docker Hub 与 npm 源；内网服务器把 `ELK_NODE_IMAGE`、`ELK_NPM_REGISTRY` 指向内部镜像仓库与 npm 私服即可。
-- 索引登记在 `/data/gitnexus`（随 `ELK_DATA_DIR`），与宿主机 `~/.gitnexus` 互不影响。安装出问题时 `docker volume rm elk-mcp_gitnexus-tools` 后重新运行 `./docker-up.sh` 即可重装。
+- 安装器按 GitNexus 版本、Node 完整版本及架构复用工具。候选版本在应用镜像内以 UID 10001 实际建立小型索引，通过后切换。查看安装或验证日志可执行 `docker compose logs gitnexus-install gitnexus-activate`。
+- 可配置 `ELK_GITNEXUS_VERSION`、`ELK_NODE_IMAGE` 与 `ELK_NPM_REGISTRY`。首次安装或换版本需要能访问镜像仓库和 npm。已有工具卷且显式要求沿用时设置 `ELK_SKIP_GITNEXUS_INSTALL=1`，仍会检查实际可执行文件。
+- 升级后若要恢复上一版，在部署目录设置 `ELK_SKIP_GITNEXUS_INSTALL=1`，执行 `docker compose run --rm --no-deps gitnexus-activate python /deploy/activate-tools.py --rollback`，再执行 `docker compose restart elk-mcp`。确认历史索引查询正常后再决定下一次升级。索引与工具分卷存放。
 
 **手动部署**（在部署目录中）：
 
@@ -105,7 +128,16 @@ curl http://127.0.0.1:8765/healthz                # 返回 ok
 
 管理控制台的「日志与源码工作台」可从调用审计携带 Trace ID 或仓库引用。查询生产环境需具名管理员具有 `prod` 权限并确认，源码定位和索引操作还需 `code` 权限。只读定位使用已有本地远程引用；手动克隆只接受 `ELK_GITLAB_URL` 对应的仓库地址，并要求本次输入临时凭据。任务结果可在刷新页面后通过「后台任务与诊断」回查。
 
-**从旧版迁移**（以前在源码仓库 `deploy/` 下 `docker compose up -d --build`）：先在旧目录执行 `docker compose down`，把旧目录的 `.env`、`config/envs.json`、`config/tokens.json` 复制到新部署目录，再运行 `./docker-up.sh`；旧的文件配置照常生效，之后可以逐步改成环境变量。compose 项目名固定为 `elk-mcp`，数据卷变为 `elk-mcp_elk-data` 等，缓存、索引和同步的仓库会自动重建；想沿用旧数据卷（`deploy_elk-data`、`deploy_elk-repos`），在 `.env` 中设置 `COMPOSE_PROJECT_NAME=deploy`。旧 `.env` 里的 `ELK_IMAGE_TARGET` 已不再使用，改设 `ELK_IMAGE`；不再区分 base / code 镜像，gitnexus 由 compose 安装。
+**从旧版升级**。先记录旧容器 /data 和 /repos 的实际挂载、worktree HEAD、可查询的索引和已知查询结果，保存 .env、config 与成员配置，然后停服。使用一键脚本时，唯一且带 Compose 标签的历史卷对会被复用；遇到残缺卷、多个项目或混合挂载会提示核对。显式设置 COMPOSE_PROJECT_NAME 或两侧存储路径表示管理员已选择映射。手动 compose up 时需自行确认项目和挂载。旧 ELK_IMAGE_TARGET 改为 ELK_IMAGE。
+
+**离线复制**。Linux 本机部署目录需有 Python 3、本地 Docker Engine 和应用镜像。保持源与目标停写；目标必须为空。先运行预演，再去掉 --dry-run 执行。通过 --update-env 在文件与历史查询校验后备份并更新部署配置。历史索引查询需要能运行的同版本工具；旧镜像内置工具可用 --image 指定，工具卷或绝对目录用 --tools-source 指定。不要对复制完成后已恢复写入的服务直接回切，先处理新增数据。
+
+```sh
+./docker-migrate.sh --from-project deploy --to-project elk-mcp --dry-run
+./docker-migrate.sh --from-project deploy --to-dir /srv/elk-mcp --update-env
+```
+
+可选 --include-caddy 同步证书卷；--from-data-vol、--from-repos-vol 可指定非标准源卷。完成后用旧 token 登录，核对挂载、历史 worktree 与查询结果。开发环境可用 `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml up -d` 热挂载前端，该覆写只在源码仓库提供。
 
 - **文件权限**：`.env` 含密码和 token，保持 600，只由宿主机上的 compose 读取。容器以 uid 10001 运行：用宿主机目录做 `ELK_DATA_DIR` / `ELK_REPOS_DIR`，或使用 `config/` 下的文件时，需要让它可读写，`sudo ./docker-up.sh` 会自动 `chown 10001:10001`（文件同时 `chmod 600`）。已有目录里由 root 创建的子目录不会被改动，必要时手动 `sudo chown -R 10001:10001 <目录>`。
 - **HTTPS**：服务器有公网域名时，在 `.env` 中设置 `ELK_DOMAIN`，然后运行 `./docker-up.sh --tls`（或 `docker compose --profile tls up -d`），Caddy 会自动申请证书。纯内网的做法见 `Caddyfile` 中的注释，也可以用 `ELK_HTTP_CERT`/`ELK_HTTP_KEY` 由服务直接提供 HTTPS。
@@ -195,7 +227,7 @@ Docker 部署时在部署目录执行 `docker compose exec elk-mcp python /app/s
 | 字段 | 含义 |
 |---|---|
 | `prod: true` | 允许查生产。没有此权限时查询生产会被明确拒绝，`code_*` 退回到分支最新提交 |
-| `admin: true` | 允许执行 `elk_doctor fix=true`、手动触发仓库同步（`code_repos sync=true`），否则只能查看 |
+| `admin: true` | 允许具名成员登录管理控制台、执行 `elk_doctor fix=true`、手动触发仓库同步（`code_repos sync=true`），否则只能查看 |
 | `code: false` | 禁止查看源码：`code_*` 和 `/gitnexus/mcp` 都会被拒绝（默认允许） |
 | `disabled: true` | 临时停用该成员，删除该行则永久移除 |
 
@@ -364,4 +396,4 @@ GitLab API ──列出令牌有权限的项目──▶ 部分 clone / fetch �
 | 启停与状态（Docker） | 部署目录中 `./docker-up.sh status`、`logs`、`down`，Windows 用 `docker-up.ps1` 加同样的参数 |
 | 升级 | 源码仓库 `deploy/build-image.sh` 构建新镜像，服务器部署目录 `./docker-up.sh --load <镜像包>` 或 `--image <新标签>`，见第 1 节；成员侧无需任何改动 |
 | 服务端自检 | 用 admin token 调用 `elk_doctor`，或 `docker compose exec elk-mcp python /app/scripts/elk.py doctor` |
-| 客户端连不上 | 先 `curl https://<域名>/healthz`；返回 401 说明 token 错误或已停用；再用 `claude mcp list` 查看具体报错 |
+| 客户端连不上 | 先用 `curl https://<域名>/healthz` 确认服务可达，再检查 MCP 的 token 和路径，用 `claude mcp list` 查看具体报错 |

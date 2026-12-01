@@ -2,12 +2,15 @@
 
 让 Claude Code / Codex 等 AI 编程助手**只读查询 ELK（Elasticsearch / Kibana）日志**，并把异常堆栈定位到对应环境分支的源码，结合 [GitNexus](https://www.npmjs.com/package/gitnexus) 分析根因。
 
-由两部分组成：
+## 选择入口
 
-- **Skill**（`SKILL.md`）：告诉模型排查日志的流程，比如先聚合看量级、再看明细、再串 traceId 链路，以及生产环境的约束。
-- **MCP 服务**（`scripts/`）：提供实际的查询工具。只依赖 Python 3.8+ 标准库，有两种运行方式：
-  - **本地 stdio**：每人本机运行。
-  - **远程 HTTP**：部署到服务器，团队共用。
+| 使用场景 | 入口 | 准备事项 |
+| --- | --- | --- |
+| 在 AI 客户端排查日志 | 团队服务的 `https://<域名>/mcp` | 个人成员 token，按下方安装步骤启用 Skill 和 MCP |
+| 管理成员、查看审计、运行诊断 | 浏览器打开 `https://<域名>/admin/` | 已启用且具有 `admin: true` 的具名成员 token |
+| 在本机直接连接 ELK | 本地 stdio | Python、ELK 连接配置和查询凭据 |
+
+默认 Docker 部署在服务器本机访问 `http://127.0.0.1:8765/admin/`。从自己的电脑访问远程服务器时，使用服务域名或配置好的 SSH 转发。登录页输入原始 token，点击 **验证并进入控制台**。升级保留原成员配置及数据卷后，已有 token 仍按原权限使用。详细地址、管理员首次登录与凭据恢复见 [团队部署指南](deploy/README.md#控制台访问与管理员登录)。
 
 ## 功能
 
@@ -23,9 +26,9 @@
 
 几条安全约束：
 
-- 只做只读查询。
+- 对 ELK 执行只读查询；管理控制台还提供受权限控制的成员、仓库和任务维护操作。
 - 生产环境必须由用户明确要求才会查询。
-- 凭据不会出现在工具返回值中。
+- 每位成员单独使用自己的 token；新签发的 token 通过私密渠道交付。
 - 不会改动你本机的代码工作区。
 
 ## 安装
@@ -95,7 +98,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 ## 部署远程服务
 
-提供 Docker Compose（可选 Caddy 自动 HTTPS），以及 Linux systemd、macOS launchd、Windows 计划任务的原生部署方式。每个成员一个 token，可以按人控制生产权限和源码权限。
+Docker 镜像同时提供管理页面与 HTTP API。Compose 默认只向服务器本机发布 8765 端口，可启用 Caddy 自动 HTTPS。另提供 Linux systemd、macOS launchd、Windows 计划任务的原生部署方式。每个成员一个 token，可以按人控制生产权限和源码权限。
 
 服务端可以**定时从 GitLab 同步仓库**（自建实例也支持）：自动列出令牌有权限的项目，用部分 clone 拉取，并可预建 GitNexus 索引。生产出问题时，代码已经在服务器上准备好了，谁都不用临时去 clone。详见 [deploy/README.md](deploy/README.md)。
 

@@ -75,39 +75,11 @@ load_image() {
 ensure_image() {
   ref=$(image_ref)
   docker image inspect "$ref" >/dev/null 2>&1 && return 0
-  echo "本机没有镜像 $ref，尝试从镜像仓库拉取"
-  docker compose pull elk-mcp || die "无法获取镜像 $ref：用 --load 载入 build-image.sh --save 导出的镜像包，或先 docker login 镜像仓库"
+  echo "本机没有镜像 ${ref}，尝试从镜像仓库拉取"
+  docker compose pull elk-mcp || die "无法获取镜像 ${ref}：用 --load 载入 build-image.sh --save 导出的镜像包，或先 docker login 镜像仓库"
 }
 
-# docker-compose.yml 的 gitnexus-install：用官方 node 镜像把 node + gitnexus 装进数据卷。
-# 单独先跑一次，让 npm 输出实时可见（首次需几分钟），并知道是否换了版本；版本没变时秒退
-install_gitnexus() {
-  v=${ELK_GITNEXUS_VERSION:-$(env_get ELK_GITNEXUS_VERSION)}
-  echo "准备 gitnexus ${v:-1.6.12}（docker-compose.yml 的 gitnexus-install）"
-  log=$(mktemp)
-  { docker compose run --rm -T gitnexus-install 2>&1; echo "__RC=$?"; } | tee "$log" | grep -v '^__RC='
-  rc=$(sed -n 's/^__RC=//p' "$log")
-  changed=$(grep -c '^GITNEXUS_INSTALLED' "$log" || true)
-  rm -f "$log"
-  [ "$rc" = 0 ] || die "安装 gitnexus 失败（见上方输出）：确认服务器能访问 Docker Hub 与 npm 源，可在 .env 设置 ELK_NODE_IMAGE / ELK_NPM_REGISTRY 换成内部镜像源"
-  [ "$changed" = 0 ] || GN_CHANGED=1
-}
-
-# 在 elk-mcp 容器里实际跑一次 gitnexus：安装不完整、原生模块不兼容、架构不一致时在这里暴露
-verify_gitnexus() {
-  docker compose run --rm --no-deps -T elk-mcp python -c '
-import subprocess, sys
-sys.path.insert(0, "/app/scripts")
-import gitnexus_bin as g
-info = g.locate()
-print(g.describe(info))
-if info.get("error"):
-    sys.exit(1)
-r = subprocess.run(info["argv"] + ["--version"], capture_output=True, text=True, env=g.run_env(info))
-print((r.stdout or r.stderr).strip()[-800:])
-sys.exit(r.returncode)' \
-    || die "容器内无法运行安装的 gitnexus（见上方输出）：可执行 docker volume rm elk-mcp_gitnexus-tools 后重新运行本脚本"
-}
+. ./check-storage.sh
 
 # 在镜像内运行 gen-token：宿主机不需要 Python；token 只在终端显示这一次
 gen_admin_token() {
@@ -126,38 +98,29 @@ gen_admin_token() {
 # 由以 root 运行的 gitnexus-install / caddy 写入，只需存在。config/ 下实际使用的 json 文件同样授权给 10001。
 # Linux 上 bind mount 按宿主机权限判断；Docker Desktop 不受影响。
 prepare_dirs() {
-  dirs=""
   for v in ELK_DATA_DIR ELK_REPOS_DIR ELK_GITNEXUS_TOOLS_DIR ELK_CADDY_DIR; do
-    d=$(env_get "$v")
+    d=$(printenv "$v" || env_get "$v")
     case "$d" in
       "") continue ;;
       /*) mkdir -p "$d" ;;
-      *) die "$v 需要写宿主机绝对路径（当前：$d），或删掉这一行改用 Docker 数据卷" ;;
+      *) die "$v 需要宿主机绝对路径：$d" ;;
     esac
-    case "$v" in ELK_DATA_DIR|ELK_REPOS_DIR) dirs="$dirs $d" ;; esac
+    if [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; then
+      case "$v" in ELK_DATA_DIR|ELK_REPOS_DIR) chown 10001:10001 "$d";; esac
+    fi
   done
-  files=""
-  for f in config/envs.json config/tokens.json; do
-    [ -f "$f" ] && files="$files $f"
-  done
-  [ "$(uname -s)" = Linux ] || return 0
-  [ -n "$dirs$files" ] || return 0
-  if [ "$(id -u)" = 0 ]; then
-    # shellcheck disable=SC2086
-    [ -z "$dirs" ] || chown 10001:10001 $dirs
-    # shellcheck disable=SC2086
-    [ -z "$files" ] || { chown 10001:10001 $files && chmod 600 $files; }
-  else
-    echo "提示：容器用户 uid 为 10001，请 sudo chown 10001:10001${dirs}${files}，否则容器可能无法读写"
+  if [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; then
+    for f in config/envs.json config/tokens.json; do
+      if [ -f "$f" ]; then chown 10001:10001 "$f" && chmod 600 "$f"; fi
+    done
   fi
 }
 
 wait_healthy() {
   i=0
   while [ $i -lt 30 ]; do
-    if docker compose exec -T elk-mcp python -c \
-      "import urllib.request,os;urllib.request.urlopen('http://127.0.0.1:%s/healthz'%os.environ['ELK_HTTP_PORT'],timeout=3)" \
-      >/dev/null 2>&1; then
+    state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q elk-mcp)" 2>/dev/null || true)
+    if [ "$state" = healthy ]; then
       return 0
     fi
     sleep 2
@@ -187,20 +150,33 @@ cmd_up() {
     exit 0
   fi
   check_elk_config
-  prepare_dirs   # 在任何 docker compose run 之前：否则 Docker 会以 root 自动创建宿主机数据目录
   ensure_image
-  GN_CHANGED=""
-  install_gitnexus
-  verify_gitnexus
+  detect_storage
+  prepare_dirs   # 在任何 docker compose run 之前：否则 Docker 会以 root 自动创建宿主机数据目录
+  before=$(docker compose ps -q elk-mcp)
+  old=""
+  if [ -n "$before" ]; then old=$(docker exec "$before" readlink -f /opt/gitnexus/current); fi
   ADMIN_TOKEN=""
-  [ -n "$(env_get ELK_HTTP_TOKENS)" ] || [ -f config/tokens.json ] || gen_admin_token
+  if [ -z "$(env_get ELK_HTTP_TOKENS)" ] && [ ! -f config/tokens.json ]; then
+    registered=$(docker compose run --rm --no-deps -T elk-mcp python -c 'import os; print(int(os.path.isfile(os.environ["ELK_HTTP_TOKENS_FILE"])))')
+    [ "$registered" = 1 ] || gen_admin_token
+  fi
   docker compose up -d
-  # 已在运行的 elk-mcp 配置没变时 up 不会重建它：gitnexus 换了版本要重启才会加载新文件
-  [ -n "$GN_CHANGED" ] && docker compose restart elk-mcp
+  if [ -n "$before" ] && [ "$before" = "$(docker compose ps -q elk-mcp)" ]; then
+    new=$(docker exec "$before" readlink -f /opt/gitnexus/current)
+    [ "$new" = "$old" ] || docker compose restart elk-mcp
+  fi
   wait_healthy
   addr=$(docker compose port elk-mcp 8765)
   echo
-  echo "elk MCP 已在后台运行：http://$addr/mcp（健康检查 /healthz，镜像 $(image_ref)）"
+  scheme=http
+  [ -z "${ELK_HTTP_CERT:-$(env_get ELK_HTTP_CERT)}" ] || scheme=https
+  origin="$scheme://$addr"
+  domain=${ELK_DOMAIN:-$(env_get ELK_DOMAIN)}
+  [ -z "$domain" ] || origin="https://$domain"
+  echo "管理控制台 $origin/admin/  MCP $origin/mcp（镜像 $(image_ref)）"
+  [ -n "$domain${ELK_HTTP_ADMIN_ORIGIN:-$(env_get ELK_HTTP_ADMIN_ORIGIN)}" ] || echo "管理写操作需设置 ELK_HTTP_ADMIN_ORIGIN 为浏览器实际来源"
+  case ",${COMPOSE_PROFILES:-$(env_get COMPOSE_PROFILES)}," in *,tls,*) [ -n "${ELK_HTTP_TRUSTED_PROXIES:-$(env_get ELK_HTTP_TRUSTED_PROXIES)}" ] || echo "请配置可信反代地址以按客户端限流";; esac
   if [ -n "$ADMIN_TOKEN" ]; then
     echo "已生成管理员 token（prod、admin 权限，只显示这一次，请妥善保存）："
     echo

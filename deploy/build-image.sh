@@ -46,7 +46,7 @@ case "$MODE" in push) OUT=--push ;; *) OUT=--load ;; esac
 # 同时打 latest 标签，方便在服务器上用固定名称引用最新版本
 ALIAS=""
 [ "$TAG" = latest ] || ALIAS="$IMAGE:latest"
-echo "构建 $REF（platform=$PLATFORM）"
+echo "构建 ${REF}（platform=${PLATFORM}）"
 docker buildx build \
   --platform "$PLATFORM" \
   --build-arg VERSION="$TAG" \
@@ -67,11 +67,12 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/elk-mcp"
 mkdir -p "$PKG/config"
-cp deploy/docker-compose.yml deploy/Caddyfile deploy/docker-up.sh deploy/docker-up.ps1 "$PKG/"
+cp deploy/docker-compose.yml deploy/Caddyfile deploy/docker-up.sh deploy/docker-up.ps1 deploy/check-storage.sh deploy/storage_check.py \
+   deploy/install-tools.sh deploy/activate-tools.py deploy/docker-migrate.sh deploy/docker-migrate.py "$PKG/"
 cp deploy/config/envs.example.json deploy/config/tokens.example.json "$PKG/config/"
 # 模板里预填本次镜像：首次部署复制 .env 后直接可用
 sed "s|^# *ELK_IMAGE=.*|ELK_IMAGE=$REF|" deploy/.env.example > "$PKG/.env.example"
-chmod 755 "$PKG/docker-up.sh"
+chmod 755 "$PKG/docker-up.sh" "$PKG/docker-migrate.sh"
 DEPLOY_TAR="dist/elk-mcp-deploy-$TAG.tar.gz"
 # 去掉 macOS 扩展属性与本机属主，Linux 上解压干净
 if tar --version 2>/dev/null | grep -q GNU; then
@@ -90,5 +91,5 @@ echo "  sudo tar -xzf elk-mcp-deploy-$TAG.tar.gz -C /opt      # 解压到 /opt/e
 case "$MODE" in
   save) echo "  sudo /opt/elk-mcp/docker-up.sh --load elk-mcp-image-$TAG.tar.gz" ;;
   push) echo "  sudo /opt/elk-mcp/docker-up.sh --image $REF" ;;
-  *) echo "  镜像只在本机 Docker 中：本机就是服务器时运行 /opt/elk-mcp/docker-up.sh --image $REF，否则改用 --push 或 --save" ;;
+  *) echo "  镜像只在本机 Docker 中：本机就是服务器时运行 /opt/elk-mcp/docker-up.sh --image ${REF}，否则改用 --push 或 --save" ;;
 esac

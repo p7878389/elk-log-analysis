@@ -124,20 +124,39 @@ function Confirm-Image {
   if ($LASTEXITCODE -ne 0) { Fail "无法获取镜像 ${ref}：用 -Load 载入 build-image.sh --save 导出的镜像包，或先 docker login 镜像仓库" }
 }
 
-# docker-compose.yml 的 gitnexus-install：先单独跑一次，npm 输出实时可见（首次需几分钟）；返回是否换了版本
-function Install-Gitnexus {
-  Write-Host "准备 gitnexus（docker-compose.yml 的 gitnexus-install）"
-  $ErrorActionPreference = "Continue"
-  $changed = $false
-  & docker compose run --rm -T gitnexus-install 2>&1 | ForEach-Object {
-    $line = "$_"
-    Write-Host $line
-    if ($line -match "^GITNEXUS_INSTALLED") { $changed = $true }
+function Get-Setting($key) {
+  $value = [Environment]::GetEnvironmentVariable($key)
+  if ($value) { return $value }
+  return Get-EnvValue $key
+}
+
+function Confirm-Storage {
+  $dataDir = Get-Setting "ELK_DATA_DIR"
+  $reposDir = Get-Setting "ELK_REPOS_DIR"
+  if ((Get-Setting "COMPOSE_PROJECT_NAME") -or ($dataDir -and $reposDir)) { return }
+  # 使用 Go 模板读取标签；只将卷名与挂载传入检查器。
+  $volumes = @(Invoke-Docker volume ls --format 'v|{{.Name}}|{{.Labels}}')
+  $records = foreach ($line in $volumes) {
+    $fields = $line.Split('|')
+    $labels = @{}
+    foreach ($item in $fields[2].Split(',')) {
+      $kv = $item.Split('=', 2)
+      if ($kv.Length -eq 2) { $labels[$kv[0]] = $kv[1] }
+    }
+    "v|$($fields[1])|$($labels['com.docker.compose.project'])|$($labels['com.docker.compose.volume'])"
   }
-  if ($LASTEXITCODE -ne 0) {
-    Fail "安装 gitnexus 失败（见上方输出）：确认能访问 Docker Hub 与 npm 源，可在 .env 设置 ELK_NODE_IMAGE / ELK_NPM_REGISTRY 换成内部镜像源"
+  $ids = @(Invoke-Docker ps -aq --filter label=com.docker.compose.service=elk-mcp)
+  foreach ($id in $ids) {
+    $meta = (Invoke-Docker inspect $id | ConvertFrom-Json)
+    $records = @($records) + "c|$($meta.Config.Labels.'com.docker.compose.project')|$(ConvertTo-Json -Compress -InputObject $meta.Mounts)"
   }
-  return $changed
+  if (($dataDir -or $reposDir) -and ($records -match '^c\||^v\|[^|]+_elk-(data|repos)\|')) {
+    Fail "只配置了一侧目录且检测到历史存储，请明确指定项目或两侧目录"
+  }
+  $scriptPath = (Resolve-Path storage_check.py).Path
+  $selected = $records | & docker run --rm -i --network none --mount "type=bind,source=$scriptPath,target=/check.py,readonly" --entrypoint python (Get-ImageRef) /check.py
+  if ($LASTEXITCODE -ne 0) { Fail "历史存储检查失败" }
+  if ($selected) { Set-EnvValue "COMPOSE_PROJECT_NAME" $selected; $env:COMPOSE_PROJECT_NAME = $selected }
 }
 
 # 在镜像内运行 gen-token：宿主机不需要 Python；token 只在终端显示这一次
@@ -156,9 +175,9 @@ function New-AdminToken {
 }
 
 function Wait-Healthy {
-  $probe = "import urllib.request,os;urllib.request.urlopen('http://127.0.0.1:%s/healthz'%os.environ['ELK_HTTP_PORT'],timeout=3)"
+  $id = Invoke-Docker compose ps -q elk-mcp
   for ($i = 0; $i -lt 30; $i++) {
-    if (Test-Docker compose exec -T elk-mcp python -c $probe) { return }
+    if ((Invoke-Docker inspect -f '{{.State.Health.Status}}' $id) -eq 'healthy') { return }
     Start-Sleep -Seconds 2
   }
   & docker compose logs --tail 30 elk-mcp
@@ -180,16 +199,28 @@ function Invoke-Up {
   }
   Assert-ElkConfig
   Confirm-Image
-  $gnChanged = Install-Gitnexus
+  Confirm-Storage
+  $before = Invoke-Docker compose ps -q elk-mcp
+  if ($before) { $old = Invoke-Docker exec $before readlink -f /opt/gitnexus/current }
   $token = $null
-  if (-not (Get-EnvValue "ELK_HTTP_TOKENS") -and -not (Test-Path config\tokens.json)) { $token = New-AdminToken }
+  if (-not (Get-EnvValue "ELK_HTTP_TOKENS") -and -not (Test-Path config\tokens.json)) {
+    $file = Get-Setting "ELK_HTTP_TOKENS_FILE"
+    if (-not $file) { $file = "/data/tokens.json" }
+    $registered = Invoke-Docker compose run --rm --no-deps -T elk-mcp python -c 'import os,sys;print(int(os.path.isfile(sys.argv[1])))' $file
+    if ($registered -ne '1') { $token = New-AdminToken }
+  }
   Invoke-Docker compose up -d
   # 已在运行的 elk-mcp 配置没变时 up 不会重建它：gitnexus 换了版本要重启才会加载新文件
-  if ($gnChanged) { Invoke-Docker compose restart elk-mcp }
+  if ($before -and ($before -eq (Invoke-Docker compose ps -q elk-mcp)) -and ($old -ne (Invoke-Docker exec $before readlink -f /opt/gitnexus/current))) { Invoke-Docker compose restart elk-mcp }
   Wait-Healthy
   $addr = (& docker compose port elk-mcp 8765 | Select-Object -First 1)
   Write-Host ""
-  Write-Host "elk MCP 已在后台运行：http://$addr/mcp（健康检查 /healthz，镜像 $(Get-ImageRef)）" -ForegroundColor Green
+  $scheme = if (Get-Setting "ELK_HTTP_CERT") { "https" } else { "http" }
+  $origin = "${scheme}://$addr"
+  if ($domain = Get-Setting "ELK_DOMAIN") { $origin = "https://$domain" }
+  Write-Host "管理控制台 $origin/admin/  MCP $origin/mcp"
+  if (-not $domain -and -not (Get-Setting "ELK_HTTP_ADMIN_ORIGIN")) { Write-Host "管理写操作需设置 ELK_HTTP_ADMIN_ORIGIN" }
+  if (((Get-Setting "COMPOSE_PROFILES") -split ',' -contains 'tls') -and -not (Get-Setting "ELK_HTTP_TRUSTED_PROXIES")) { Write-Host "请配置可信反代地址以按客户端限流" }
   if ($token) {
     Write-Host "已生成管理员 token（prod、admin 权限，只显示这一次，请妥善保存）："
     Write-Host ""

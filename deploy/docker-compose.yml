@@ -27,40 +27,47 @@ services:
     # 用完整版 node 镜像：带编译工具，tree-sitter 等原生模块在 linux/arm64 等平台没有预编译包时可现场编译
     image: ${ELK_NODE_IMAGE:-node:22-bookworm}
     restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${ELK_INSTALL_MEM_LIMIT:-0}
     logging: *logging
     environment:
+      ELK_SKIP_GITNEXUS_INSTALL: ${ELK_SKIP_GITNEXUS_INSTALL:-0}
       GITNEXUS_VERSION: ${ELK_GITNEXUS_VERSION:-1.6.12}
       NPM_CONFIG_REGISTRY: ${ELK_NPM_REGISTRY:-https://registry.npmjs.org}
       NPM_CONFIG_UPDATE_NOTIFIER: "false"
       NPM_CONFIG_FUND: "false"
     volumes:
       - ${ELK_GITNEXUS_TOOLS_DIR:-gitnexus-tools}:/tools
-    command:
-      - sh
-      - -ec
-      - |
-        want="$$GITNEXUS_VERSION $$(node --version)"
-        if [ -f /tools/current/.installed ] && [ "$$(cat /tools/current/.installed)" = "$$want" ]; then
-          echo "gitnexus 已安装：$$want"
-          exit 0
-        fi
-        echo "安装 gitnexus@$$GITNEXUS_VERSION（$$(node --version)，源 $$NPM_CONFIG_REGISTRY）"
-        rm -rf /tools/staging /tools/old
-        npm install -g --no-audit --prefix /tools/staging "gitnexus@$$GITNEXUS_VERSION"
-        cp "$$(command -v node)" /tools/staging/bin/node
-        echo "$$want" > /tools/staging/.installed
-        if [ -d /tools/current ]; then mv /tools/current /tools/old; fi
-        mv /tools/staging /tools/current
-        rm -rf /tools/old
-        echo "GITNEXUS_INSTALLED $$want"
+      - ./install-tools.sh:/deploy/install-tools.sh:ro
+    command: ["sh", "/deploy/install-tools.sh"]
+
+  gitnexus-activate:
+    image: ${ELK_IMAGE:-elk-mcp:latest}
+    user: "0:0"
+    restart: "no"
+    network_mode: none
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      gitnexus-install:
+        condition: service_completed_successfully
+    volumes:
+      - ${ELK_GITNEXUS_TOOLS_DIR:-gitnexus-tools}:/tools
+      - ./activate-tools.py:/deploy/activate-tools.py:ro
+    command: ["python", "/deploy/activate-tools.py"]
 
   elk-mcp:
     image: ${ELK_IMAGE:-elk-mcp:latest}
     restart: unless-stopped
     logging: *logging
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m,mode=1777"]
+    mem_limit: ${ELK_MEM_LIMIT:-0}
+    pids_limit: ${ELK_PIDS_LIMIT:--1}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     env_file: .env
     depends_on:
-      gitnexus-install:
+      gitnexus-activate:
         condition: service_completed_successfully
     # gitnexus 由上面的 gitnexus-install 装在数据卷的 current/ 下（npm --prefix 布局：lib/node_modules/gitnexus、bin/node），
     # 挂载到 /opt/gitnexus；node 取同一目录下的 bin/node，无需另设 ELK_CODE_NODE
@@ -93,6 +100,13 @@ services:
     logging: *logging
     environment:
       ELK_DOMAIN: ${ELK_DOMAIN:-}
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=64m,mode=1777", "/config:rw,nosuid,nodev,size=64m"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    mem_limit: ${ELK_CADDY_MEM_LIMIT:-256m}
+    pids_limit: ${ELK_CADDY_PIDS_LIMIT:-128}
     ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
