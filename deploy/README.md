@@ -103,6 +103,8 @@ curl http://127.0.0.1:8765/healthz                # 返回 ok
 
 **升级**：重新执行 ① 构建新标签，在服务器上解压新部署包，再 `./docker-up.sh --load <新镜像包>` 或 `--image <新标签>`；compose 发现镜像变化会重建容器，数据卷保留。回滚时用 `--image` 指回旧标签。
 
+管理控制台的「日志与源码工作台」可从调用审计携带 Trace ID 或仓库引用。查询生产环境需具名管理员具有 `prod` 权限并确认，源码定位和索引操作还需 `code` 权限。只读定位使用已有本地远程引用；手动克隆只接受 `ELK_GITLAB_URL` 对应的仓库地址，并要求本次输入临时凭据。任务结果可在刷新页面后通过「后台任务与诊断」回查。
+
 **从旧版迁移**（以前在源码仓库 `deploy/` 下 `docker compose up -d --build`）：先在旧目录执行 `docker compose down`，把旧目录的 `.env`、`config/envs.json`、`config/tokens.json` 复制到新部署目录，再运行 `./docker-up.sh`；旧的文件配置照常生效，之后可以逐步改成环境变量。compose 项目名固定为 `elk-mcp`，数据卷变为 `elk-mcp_elk-data` 等，缓存、索引和同步的仓库会自动重建；想沿用旧数据卷（`deploy_elk-data`、`deploy_elk-repos`），在 `.env` 中设置 `COMPOSE_PROJECT_NAME=deploy`。旧 `.env` 里的 `ELK_IMAGE_TARGET` 已不再使用，改设 `ELK_IMAGE`；不再区分 base / code 镜像，gitnexus 由 compose 安装。
 
 - **文件权限**：`.env` 含密码和 token，保持 600，只由宿主机上的 compose 读取。容器以 uid 10001 运行：用宿主机目录做 `ELK_DATA_DIR` / `ELK_REPOS_DIR`，或使用 `config/` 下的文件时，需要让它可读写，`sudo ./docker-up.sh` 会自动 `chown 10001:10001`（文件同时 `chmod 600`）。已有目录里由 root 创建的子目录不会被改动，必要时手动 `sudo chown -R 10001:10001 <目录>`。

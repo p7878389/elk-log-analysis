@@ -1,4 +1,5 @@
-import {loadView, navigate, pollAfter, writeView} from "./console.js";
+import {showTask} from "./maintenance.js";
+import {appState, loadView, navigate, pollAfter, writeView} from "./console.js";
 import {el, fmtBytes, toast} from "./dom.js";
 import {openOpLog} from "./logs.js";
 
@@ -53,6 +54,9 @@ function render(snap) {
   const rows = data.worktrees.filter(r=>filter==="all" || r.state===filter || r[filter]===true).map(r=>{
     const actions = el("div",{className:"flex"});
     if (r.kind!=="residue") actions.append(el("button",{className:"link-btn",text:"索引日志",onClick:()=>openOpLog("index/"+r.name+".log")}));
+    if (appState.me.user.code && r.kind !== "residue") actions.append(el("button",{className:"link-btn",text:"重建索引",onClick:()=>{
+      if (confirm("重建 "+r.name+" 的索引？")) writeView("storage/index","POST",{name:r.name,version:r.version},t=>showTask(t.id));
+    }}));
     actions.append(el("button",{className:"link-btn",text:"删除",disabled:r.protected || r.dirty || snap.refreshing,onClick:()=>removeTree(r)}));
     return [r.name,kinds[r.kind],r.commit?.slice(0,12) || "—",r.state,fmtBytes(r.source_bytes),fmtBytes(r.index_bytes),
       r.idle_days.toFixed(1)+" / "+r.limit_days,r.protected ? "保护中" : "—",actions];

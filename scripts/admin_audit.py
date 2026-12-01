@@ -5,7 +5,7 @@ import os
 import sys
 import threading
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import code_core as code
 import diag
 import elk_core as core
@@ -322,6 +322,16 @@ def query_call_logs(days=7, hours=None, since=None, until=None, user=None, tool=
     recent_incidents = [r for r in in_window if (not r.get("ok")) or r.get("healed")]
     recent_incidents.sort(key=lambda r: r.get("ts", ""), reverse=True)
 
+    items = filtered[offset:offset + page_size]
+    for item in items:
+        if item.get("ref_trace_id") and not item.get("ref_window"):
+            stamp = _parse_iso(item["ts"])
+            if stamp:
+                utc = stamp.astimezone(timezone.utc)
+                item["ref_window"] = {k:(utc+timedelta(minutes=m)).isoformat().replace("+00:00","Z")
+                                      for k,m in (("since",-15),("until",15))}
+                item["window_estimated"] = True
+
     return {
         "coverage": {
             "requested_since": since_str,
@@ -351,5 +361,5 @@ def query_call_logs(days=7, hours=None, since=None, until=None, user=None, tool=
         "filtered_total": len(filtered),
         "page": page,
         "page_size": page_size,
-        "items": filtered[offset:offset + page_size],
+        "items": items,
     }

@@ -4,6 +4,9 @@ import { el, fmtBytes } from "./dom.js";
 export async function loadOpLogs() {
   return loadView("/api/admin/logs/files", "加载运维日志列表失败：", (response) => {
     appState.logFiles = response.files || [];
+    if (/^index\/runs\/[0-9a-f]{32}\.log$/.test(appState.selectedLog)) {
+      appState.logFiles.push({name:appState.selectedLog,exists:true});
+    }
     if (!appState.logFiles.some((f) => f.name === appState.selectedLog) && appState.logFiles.length) {
       appState.selectedLog = appState.logFiles[0].name;
     }

@@ -572,10 +572,10 @@ def deploy_time(env, rs_prefix, lookback_days=90):
     return int(first / 1000), None
 
 
-def resolve_commit(cfg, env, a, info, tz, allow_elk):
+def resolve_commit(cfg, env, a, info, tz, allow_elk, local_only=False):
     """选定环境分支，并确定要看的 commit：显式 commit > 部署时间对齐 > 分支最新。"""
     repo_path = info["repo_path"]
-    fetch_note = fetch(cfg, repo_path, force=a.get("fetch") is True)
+    fetch_note = "使用本地远程引用" if local_only else fetch(cfg, repo_path, force=a.get("fetch") is True)
     branch = env_branch(cfg, repo_path, env, a.get("branch"))
     head = commit_info(repo_path, "origin/" + branch)
     ctx = {"branch": branch, "head": head, "commit": head, "fetch_note": fetch_note, "align": "分支最新提交"}
@@ -660,6 +660,14 @@ def _alive(pid):
     return "gitnexus" in r.stdout
 
 
+def index_job_active(job):
+    if job.get("status") == "starting":
+        return time.time() < job.get("deadline", 0)
+    if job.get("status") in ("success", "failed"):
+        return False
+    return _alive(job.get("pid"))
+
+
 def index_state(cfg, wt, name):
     st = {"state": "missing", "indexed_commit": None, "log": None}
     job = None
@@ -667,7 +675,7 @@ def index_state(cfg, wt, name):
         with open(_index_file(cfg, name), encoding="utf-8") as f:
             job = json.load(f)
         st["log"] = job.get("log")
-    if job and _alive(job.get("pid")):
+    if job and index_job_active(job):
         st.update(state="building", target=job.get("commit"), started=job.get("started"))
         return st
     meta = os.path.join(wt, ".gitnexus", "meta.json")
@@ -676,16 +684,17 @@ def index_state(cfg, wt, name):
         with open(meta, encoding="utf-8") as f:
             st["indexed_commit"] = json.load(f).get("lastCommit")
         st["state"] = "fresh" if st["indexed_commit"] == head else "stale"
-    elif job and not _log_succeeded(job.get("log")):
+    elif job and not _log_succeeded(job.get("log"), job.get("start_offset", 0)):
         st["state"] = "failed"  # 构建成功过但索引目录丢失（如 worktree 被重建）则视为 missing
     return st
 
 
-def _log_succeeded(log):
+def _log_succeeded(log, start_offset=0):
     try:
         with open(log, encoding="utf-8", errors="replace") as f:
-            f.seek(max(0, os.path.getsize(log) - 4096))
-            return "indexed successfully" in f.read()
+            f.seek(max(start_offset, os.path.getsize(log) - 4096))
+            tail = f.read()
+            return "indexed successfully" in tail or any(line.strip() == "Already up to date" for line in tail.splitlines())
     except (OSError, TypeError):
         return False
 
@@ -711,11 +720,13 @@ def _gitnexus_env(cfg):
     return dict(os.environ) if info.get("error") else gitnexus_bin.run_env(info)
 
 
-def start_index(cfg, wt, name, commit):
-    cmd = gitnexus_argv(cfg, "analyze", "--index-only", "--name", name, wt)
+def start_index(cfg, wt, name, commit, force=False):
+    options = ["--force"] if force else []
+    cmd = gitnexus_argv(cfg, "analyze", "--index-only", *options, "--name", name, wt)
     log = os.path.join(_cache_dir(cfg, "index"), name + ".log")
     env = _gitnexus_env(cfg)
     with open(log, "a", encoding="utf-8") as out:
+        start_offset = os.fstat(out.fileno()).st_size if os.name == "nt" else 0
         if os.name == "nt":
             flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
             proc = subprocess.Popen(cmd, cwd=wt, env=env, stdout=out, stderr=subprocess.STDOUT,
@@ -728,7 +739,7 @@ def start_index(cfg, wt, name, commit):
                                capture_output=True, text=True, timeout=15, start_new_session=True)
             pid = int(r.stdout.strip().splitlines()[-1])
     with open(_index_file(cfg, name), "w", encoding="utf-8") as f:
-        json.dump({"pid": pid, "commit": commit, "log": log,
+        json.dump({"pid": pid, "commit": commit, "log": log, "start_offset": start_offset,
                    "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, f)
     return pid
 
@@ -896,7 +907,7 @@ def worktree_protected(cfg, name):
         return True
     try:
         with open(_index_file(cfg, name), encoding="utf-8") as f:
-            return _alive(json.load(f).get("pid"))
+            return index_job_active(json.load(f))
     except FileNotFoundError:
         return False
 
@@ -1240,7 +1251,7 @@ def op_prepare(cfg, env, a, tz, allow_elk):
     return "\n".join(lines)
 
 
-def op_locate(cfg, env, a, tz, allow_elk):
+def op_locate(cfg, env, a, tz, allow_elk, structured=False):
     cfg = scoped(cfg, env)
     sections = parse_stack(a.get("stack") or "")
     if not sections:
@@ -1255,7 +1266,7 @@ def op_locate(cfg, env, a, tz, allow_elk):
         info["how"] = "按堆栈帧推断仓库/模块"
         if len(ranked) > 1:
             infer_note = "其他命中仓库: " + ", ".join("%s(%d)" % (repo_name(cfg, r), n) for r, n in ranked[1:4])
-    ctx = resolve_commit(cfg, env, a, info, tz, allow_elk)
+    ctx = resolve_commit(cfg, env, a, info, tz, allow_elk, local_only=structured)
     lines = _head_lines(info, ctx, env, tz)
     if infer_note:
         lines.append(infer_note)
@@ -1268,4 +1279,7 @@ def op_locate(cfg, env, a, tz, allow_elk):
         wt, name, st, notes, wt_sha = ensure_worktree(cfg, info, ctx, exact=exact, refresh=a.get("refresh") is True)
         lines += ["# worktree=%s @ %s  gitnexus repo=%s 状态=%s" % (wt, wt_sha[:10], name, st["state"])]
         lines += _version_gap_lines(info, ctx, exact, wt_sha) + ["  " + n for n in notes]
+    if structured:
+        return {"text": "\n".join(lines), "repo": info["repo"], "branch":ctx["branch"],
+                "commit": ctx["commit"]["sha"], "module":info["module"], "alignment":ctx["align"]}
     return "\n".join(lines)

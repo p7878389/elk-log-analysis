@@ -18,7 +18,7 @@ import threading
 import time
 import traceback
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import code_core as code
 import elk_core as core
@@ -109,6 +109,31 @@ def _extract_safe_refs(tool, args):
     return refs
 
 
+def trace_window(tool, args, reference):
+    """仅保留可解析的绝对时间，避免把任意 ES 表达式写入审计。"""
+    def boundary(value):
+        if value == "now":
+            dt = reference
+        else:
+            relative = value[4:] if isinstance(value, str) and value.startswith("now-") else value
+            match = core.REL_TIME.fullmatch(relative)
+            if match:
+                seconds = {"s":1, "m":60, "h":3600, "d":86400, "w":604800}
+                dt = reference - timedelta(seconds=int(match[1])*seconds[match[2]])
+            else:
+                value = core.parse_time(value, core.parse_tz(args.get("tz")))
+                dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    return None
+        return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    try:
+        since = boundary(args.get("since") or ("7d" if tool == "elk_trace" else "15m"))
+        until = boundary(args.get("until") or "now")
+    except (ValueError, TypeError, OverflowError, core.ElkError):
+        return None
+    return {"since":since, "until":until} if since and until else None
+
+
 def log_path():
     return os.path.join(code._cache_dir(code.load_code_config()), "mcp.log")
 
@@ -136,6 +161,10 @@ def log_call(tool, args, ok, ms, err=None, where=None, healed=None, user=None, i
             rec["user"] = who
         if include_refs:
             rec.update(_extract_safe_refs(tool, args))
+            if rec.get("ref_trace_id"):
+                window = trace_window(tool, args, datetime.now(timezone.utc)-timedelta(milliseconds=ms))
+                if window:
+                    rec["ref_window"] = window
         if err:
             msg = _mask_text(err)
             rec.update(cat=classify(msg)[0], err=msg[:300])

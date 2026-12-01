@@ -59,8 +59,21 @@ export function loadTasks() {
     }}));
     const log = {gc:"gc.log",repo_sync:"sync.log"}[task.kind];
     if (log) main.append(el("button",{className:"btn",text:"查看 "+log,onClick:()=>openOpLog(log)}));
+    if (appState.investigation?.audit) main.append(el("button",{className:"btn",text:"返回原调用列表",onClick:()=>navigate("calls")}));
+    if (["index","prepare","clone"].includes(task.kind) && (task.log || task.result?.log)) main.append(el("button",{className:"btn",text:"查看索引日志",onClick:()=>openOpLog(task.log || task.result.log)}));
+    if (appState.me.user.code && task.status==="success" && ["index","prepare","clone"].includes(task.kind) && task.result?.name) {
+      main.append(el("button",{className:"btn",text:"重建此索引",onClick:()=>{
+        if (confirm("为 "+task.result.name+" 的提交 "+task.result.commit+" 重建索引？"))
+          writeView("storage/index","POST",{name:task.result.name,commit:task.result.commit},t=>showTask(t.id));
+      }}));
+    }
     if (task.status === "failed") {
       if (task.kind === "gc") main.append(el("button",{className:"btn",text:"重新预览 GC",onClick:()=>navigate("gc")}));
+      else if (task.kind === "clone" || task.kind === "prepare") main.append(el("button",{className:"btn",text:task.retry?.mode==="prepare" ? "继续准备工作树" : "重新填写任务",onClick:()=>{
+        appState.investigation={mode:task.retry?.mode || task.kind,env:task.target.env,args:task.retry?.arguments || task.target};
+        navigate("workbench");
+      }}));
+      else if (task.kind === "index") main.append(el("button",{className:"btn",text:"查看工作树",onClick:()=>navigate("storage")}));
       else main.append(el("button",{className:"btn",text:"重试任务",onClick:event=>{
         if (task.kind === "doctor" && !confirmDoctor(task.target)) return;
         if (!confirm("重新提交 "+task.kind+"？")) return;

@@ -94,7 +94,7 @@ def handle_api(handler, http_mod, method, raw_path, body=b""):
     qs = urllib.parse.parse_qs(parsed.query)
 
     endpoint = path[len("/api/admin"):]
-    maintenance = endpoint in ("/tokens", "/tasks", "/storage/gc", "/storage/worktree", "/doctor", "/repos/sync") or endpoint.startswith(("/tokens/", "/tasks/"))
+    maintenance = endpoint in ("/tool", "/code/prepare", "/storage/index", "/repos/clone", "/tokens", "/tasks", "/storage/gc", "/storage/worktree", "/doctor", "/repos/sync") or endpoint.startswith(("/tokens/", "/tasks/"))
     bearer = handler.headers.get("Authorization", "")[7:].strip()
 
     # 1. 严格具名管理员鉴权（含 IP 401 限流，无视 NO_AUTH）
@@ -137,7 +137,7 @@ def handle_api(handler, http_mod, method, raw_path, body=b""):
             "write_origins": origin_policy["origins"],
             "write_hint": origin_policy["hint"],
             "tokens_storage": _tokens_writable_info(http_mod),
-            "batch": 2,
+            "batch": 3,
         })
 
     if method == "GET" and path == "/api/admin/storage":

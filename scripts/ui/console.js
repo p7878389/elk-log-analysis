@@ -70,6 +70,7 @@ export function showLogin(errMsg) {
 }
 
 export function logout(reason) {
+  appState.investigation = null;
   ++viewRequest;
   appState.token = "";
   appState.me = null;

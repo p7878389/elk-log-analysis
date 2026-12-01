@@ -1,5 +1,6 @@
 """运维日志白名单、文件枚举和有界尾读。"""
 from collections import deque
+import json
 import os
 import re
 from datetime import datetime
@@ -23,6 +24,10 @@ def _resolve_op_log_path(name):
     }
     if name in fixed:
         return fixed[name]
+    if re.fullmatch(r"index/runs/[0-9a-f]{32}\.log", name):
+        root = os.path.realpath(os.path.join(cache, "index"))
+        candidate = os.path.join(root, *name.split("/")[1:])
+        return candidate if os.path.realpath(candidate) == candidate else None
     if name.startswith("index/"):
         sub = name[len("index/"):]
         if not SAFE_INDEX_LOG.fullmatch(sub):
@@ -31,6 +36,15 @@ def _resolve_op_log_path(name):
         cand = os.path.realpath(os.path.join(idx_dir, sub))
         if os.path.dirname(cand) != idx_dir:
             return None
+        job_file = os.path.join(idx_dir, sub[:-4]+".json")
+        if os.path.isfile(job_file) and os.path.realpath(job_file)==job_file:
+            try:
+                with open(job_file, encoding="utf-8") as stream:
+                    ident = json.load(stream).get("run_id")
+                if isinstance(ident,str) and re.fullmatch("[0-9a-f]{32}",ident):
+                    return _resolve_op_log_path("index/runs/"+ident+".log")
+            except (OSError, ValueError):
+                pass
         return cand
     return None
 
@@ -54,10 +68,13 @@ def list_op_logs():
         })
     idx_dir = os.path.join(cache, "index")
     if os.path.isdir(idx_dir):
-        for fn in sorted(os.listdir(idx_dir)):
-            if not SAFE_INDEX_LOG.fullmatch(fn):
+        files = os.listdir(idx_dir)
+        names = {fn for fn in files if SAFE_INDEX_LOG.fullmatch(fn)}
+        names.update(fn[:-5]+".log" for fn in files if fn.endswith(".json"))
+        for fn in sorted(names):
+            p = _resolve_op_log_path("index/"+fn)
+            if not p:
                 continue
-            p = os.path.join(idx_dir, fn)
             try:
                 st = os.stat(p)
             except OSError:

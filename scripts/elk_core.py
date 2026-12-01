@@ -1326,7 +1326,7 @@ def agg_body(env, p, tz):
             "query": build_query(env, p, tz), "aggs": aggs}
 
 
-def op_agg(env, p, tz, interactive=True):
+def op_agg(env, p, tz, interactive=True, structured=False):
     check_slow_query(env, p, tz)
     idx = index_of(env, p, interactive)
     env = env_for_index(env, idx, interactive)
@@ -1351,6 +1351,13 @@ def op_agg(env, p, tz, interactive=True):
         if n:
             lines.append(n)
     aggs = res.get("aggregations", {})
+    if structured:
+        trend = "trend" in aggs
+        buckets = aggs.get("trend" if trend else "top", {}).get("buckets", [])
+        return {"trend": trend, "notes": [mask(env,line) for line in lines],
+                "buckets": [{"label":mask(env,str(b.get("key_as_string", b["key"]))), "count":b["doc_count"],
+                             "top":[{"label":mask(env,str(x["key"])), "count":x["doc_count"]}
+                                    for x in b.get("top", {}).get("buckets", [])]} for b in buckets]}
     if "trend" in aggs:
         for b in aggs["trend"]["buckets"]:
             extra = ""

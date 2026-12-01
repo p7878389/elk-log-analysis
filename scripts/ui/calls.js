@@ -1,3 +1,4 @@
+import {fromAudit} from "./workbench.js";
 import { appState, loadView, navigate } from "./console.js";
 import { el, pill } from "./dom.js";
 
@@ -172,6 +173,8 @@ function renderCalls() {
     if (item.ref_repo) refs.push("ref_repo=" + item.ref_repo);
     detailBox.append(el("div", { className: "mono small muted", text: refs.length ? ("定位引用: " + refs.join(" · ")) : "无业务定位引用" }));
 
+    if (item.ref_trace_id) detailBox.append(el("button",{className:"btn",text:"追踪业务日志",onClick:()=>fromAudit(item,"elk_trace")}));
+    if (appState.me.user.code && (item.ref_repo || item.ref_host)) detailBox.append(el("button",{className:"btn",text:"打开源码定位",onClick:()=>fromAudit(item,"code_locate")}));
     const tr = el("tr", { className: f.event_id && item.id === f.event_id ? "row-highlight" : "" },
       el("td", { className: "mono muted", text: item.ts || "-" }),
       el("td", { className: "mono", text: item.user || "-" }),

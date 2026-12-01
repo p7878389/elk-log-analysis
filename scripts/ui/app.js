@@ -5,10 +5,11 @@ import { loadAdminAudit } from "./audit.js";
 import { loadOpLogs } from "./logs.js";
 
 import { loadMembers } from "./members.js";
+import { loadWorkbench } from "./workbench.js";
 import { loadStorage } from "./storage.js";
 import { loadGc, loadTasks } from "./maintenance.js";
 
-registerPages({ storage: loadStorage, members: loadMembers, gc: loadGc, tasks: loadTasks, overview: loadOverview, calls: loadCalls, audit: loadAdminAudit, logs: loadOpLogs });
+registerPages({ workbench: loadWorkbench, storage: loadStorage, members: loadMembers, gc: loadGc, tasks: loadTasks, overview: loadOverview, calls: loadCalls, audit: loadAdminAudit, logs: loadOpLogs });
 
 const THEME_KEY = "elk_admin_theme";
 

@@ -4,6 +4,8 @@ import sqlite3
 import time
 import urllib.parse
 
+import admin_code_jobs
+import admin_workbench
 import admin_audit
 import admin_gc
 import admin_members
@@ -52,6 +54,10 @@ def dispatch(http, user, bearer, method, path, body):
         data = json.loads(body) if body else {}
         if not isinstance(data, dict):
             raise RequestError(400, "请求体必须是 JSON 对象")
+        if path in ("/code/prepare","/repos/clone","/storage/index") and method == "POST":
+            return 202, admin_code_jobs.submit(http,user,path,data)
+        if path == "/tool" and method == "POST":
+            return 200, admin_workbench.invoke(http,user,data)
         if path == "/tokens" and method == "GET":
             return 200, admin_members.listing(http)
         if path == "/tokens" and method == "POST":
@@ -93,7 +99,7 @@ def dispatch(http, user, bearer, method, path, body):
         raise RequestError(405,"不支持该操作")
     except RequestError as exc:
         warning = None
-        if method != "GET" and not path.startswith("/tokens") and path != "/storage/worktree":
+        if method != "GET" and path != "/tool" and not path.startswith("/tokens") and path != "/storage/worktree":
             warning = admin_audit.write_admin_audit(actor,path,path,False,str(exc),fail_closed=False)
         return exc.status, {"error":str(exc), "audit_warning":warning}
     except admin_audit.AuditWriteError:
