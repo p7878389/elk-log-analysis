@@ -74,6 +74,7 @@ export function logout(reason) {
   appState.token = "";
   appState.me = null;
   sessionStorage.removeItem(TOKEN_KEY);
+  document.getElementById("main").replaceChildren();
   showLogin(reason || "");
 }
 
@@ -96,17 +97,19 @@ export function pollAfter(delay, callback) {
   }, delay);
 }
 
-export async function loadView(path, failureMessage, onSuccess, onSettled) {
+export async function loadView(path, failureMessage, onSuccess, onSettled, options) {
   stopPolling();
   const requestId = ++viewRequest;
   try {
-    const data = await apiFetch(path, undefined, requestId);
+    const data = await apiFetch(path, options, requestId);
     if (requestId === viewRequest) await onSuccess(data);
   } catch (error) {
     if (requestId === viewRequest && error.status !== 401) {
-      document.getElementById("main").replaceChildren(
-        el("div", {className: "card alert alert-error", text: failureMessage + error.message})
-      );
+      const message = el("div", {className: "card alert alert-error", text: failureMessage + error.message});
+      if (error.status === 409 && appState.page === "members") {
+        message.append(el("button", {className:"btn", text:"刷新成员列表", onClick:()=>navigate("members")}));
+      }
+      document.getElementById("main").replaceChildren(message);
     }
   } finally {
     if (requestId === viewRequest && onSettled) onSettled();
@@ -169,4 +172,10 @@ export function navigate(page) {
     b.classList.toggle("active", b.dataset.page === page);
   });
   loaders[page]();
+}
+
+export function writeView(path, method, data, onSuccess) {
+  return loadView("/api/admin/" + path, "操作失败：", onSuccess, null, {
+    method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
+  });
 }

@@ -5,6 +5,7 @@
   孤儿运行时文件、失败的索引任务、被改脏的只读 worktree、闲置清理。
 - 只提示：cc-switch 配置与凭据、其他会话的 MCP 进程（重连）、MCP 自身代码缺陷（给出位置，由用户确认后修复）。
 """
+from contextlib import nullcontext
 import calendar
 import difflib
 import glob
@@ -489,6 +490,20 @@ def _registered_worktrees(repo):
     return paths
 
 
+def _remove_orphans(cfg, base, paths):
+    for path in paths:
+        name = os.path.splitext(os.path.basename(path))[0]
+        with code._Lock(cfg, "wt-" + name):
+            if not os.path.lexists(os.path.join(base, name)) and os.path.isfile(path):
+                os.remove(path)
+
+
+def _repair_missing(cfg, path, repair):
+    with code._Lock(cfg, "wt-" + os.path.basename(path).split(".stale-")[0]):
+        if not os.path.lexists(path):
+            return repair()
+
+
 def check_cache(r, ctx):
     r.sec("缓存 worktree 与 GitNexus 索引")
     ccfg = ctx.get("ccfg") or code.load_code_config()
@@ -500,38 +515,54 @@ def check_cache(r, ctx):
         wt = os.path.join(base, entry)
         if not os.path.isdir(wt):
             continue
-        size = code._du(wt)
-        total += size
         name = entry.split(".stale-")[0]
-        if ".stale-" in entry or not os.path.exists(os.path.join(wt, ".git")):
-            r.warn("残留目录 %s（%s）" % (entry, code._fmt_size(size)),
-                   fix=("删除缓存目录内的残留", lambda wt=wt: code.remove_stale_dir(ccfg, wt)))
+        try:
+            original = os.lstat(wt)
+        except FileNotFoundError:
             continue
-        names.add(name)
-        head = code.git(wt, "rev-parse", "HEAD", check=False)
-        if head.returncode != 0:
-            r.failed("worktree %s 已损坏：%s" % (entry, head.stderr.strip()[:120]),
-                     fix=("删除损坏的 worktree（下次 code_prepare 自动重建）",
-                          lambda wt=wt, name=name: ", ".join(code._remove_worktree(ccfg, wt, name))))
-            continue
-        dirty = code.git(wt, "status", "--porcelain", check=False).stdout.strip()
-        if dirty:
-            r.warn("只读 worktree %s 被修改过（%d 处）" % (entry, len(dirty.splitlines())),
-                   fix=("还原到 %s（reset --hard + clean -fd，保留 .gitnexus）" % head.stdout.strip()[:9],
-                        lambda wt=wt: code.git(wt, "reset", "--hard", "-q") + code.git(wt, "clean", "-fdq")))
-        st = code.index_state(ccfg, wt, name)
-        if st["state"] == "failed":
-            tail = ""
+        # Report 在 fix 模式立即执行回调；检查和修复必须共用 GC 的同一把锁。
+        with code._Lock(ccfg, "wt-" + name) if r.fix else nullcontext():
             try:
-                with open(st["log"], encoding="utf-8", errors="replace") as f:
-                    tail = [ln for ln in f.read().splitlines() if ln.strip()][-1][:160]
-            except (OSError, IndexError, TypeError):
-                pass
-            r.warn("%s 的索引构建失败：%s" % (entry, tail),
-                   fix=("重新后台构建索引", lambda wt=wt, name=name, sha=head.stdout.strip():
-                        "pid %d" % code.start_index(ccfg, wt, name, sha)))
-        else:
-            r.ok("%s @ %s：索引 %s，%s" % (entry, head.stdout.strip()[:9], st["state"], code._fmt_size(size)))
+                current = os.lstat(wt)
+            except FileNotFoundError:
+                continue
+            if not os.path.samestat(original, current) or os.path.islink(wt):
+                continue
+            if r.fix and code.worktree_protected(ccfg, name):
+                names.add(name)
+                r.info("%s 正在使用或构建索引，跳过修复" % entry)
+                continue
+            size = code._du(wt)
+            total += size
+            if ".stale-" in entry or not os.path.exists(os.path.join(wt, ".git")):
+                r.warn("残留目录 %s（%s）" % (entry, code._fmt_size(size)),
+                       fix=("删除缓存目录内的残留", lambda wt=wt: code.remove_stale_dir(ccfg, wt)))
+                continue
+            names.add(name)
+            head = code.git(wt, "rev-parse", "HEAD", check=False)
+            if head.returncode != 0:
+                r.failed("worktree %s 已损坏：%s" % (entry, head.stderr.strip()[:120]),
+                         fix=("删除损坏的 worktree（下次 code_prepare 自动重建）",
+                              lambda wt=wt, name=name: ", ".join(code._remove_worktree(ccfg, wt, name))))
+                continue
+            dirty = code.git(wt, "status", "--porcelain", check=False).stdout.strip()
+            if dirty:
+                r.warn("只读 worktree %s 被修改过（%d 处）" % (entry, len(dirty.splitlines())),
+                       fix=("还原到 %s（reset --hard + clean -fd，保留 .gitnexus）" % head.stdout.strip()[:9],
+                            lambda wt=wt: code.git(wt, "reset", "--hard", "-q") + code.git(wt, "clean", "-fdq")))
+            st = code.index_state(ccfg, wt, name)
+            if st["state"] == "failed":
+                tail = ""
+                try:
+                    with open(st["log"], encoding="utf-8", errors="replace") as f:
+                        tail = [ln for ln in f.read().splitlines() if ln.strip()][-1][:160]
+                except (OSError, IndexError, TypeError):
+                    pass
+                r.warn("%s 的索引构建失败：%s" % (entry, tail),
+                       fix=("重新后台构建索引", lambda wt=wt, name=name, sha=head.stdout.strip():
+                            "pid %d" % code.start_index(ccfg, wt, name, sha)))
+            else:
+                r.ok("%s @ %s：索引 %s，%s" % (entry, head.stdout.strip()[:9], st["state"], code._fmt_size(size)))
     r.info("缓存 worktree 共占用 %s" % code._fmt_size(total))
     # 孤儿运行时文件
     orphans = []
@@ -543,7 +574,7 @@ def check_cache(r, ctx):
                     orphans.append(os.path.join(d, fn))
     if orphans:
         r.warn("%d 个孤儿运行时文件（对应的 worktree 已不存在）" % len(orphans),
-               fix=("删除孤儿文件", lambda: [os.remove(p) for p in orphans] and None))
+               fix=("删除孤儿文件", lambda: _remove_orphans(ccfg, base, orphans)))
     # GitNexus 注册表中指向缓存目录但已不存在的项
     try:
         with open(GITNEXUS_REGISTRY, encoding="utf-8") as f:
@@ -554,9 +585,9 @@ def check_cache(r, ctx):
                 and not os.path.exists(e.get("path"))]
     for p in dangling:
         r.warn("GitNexus 注册表中有失效项：%s" % p,
-               fix=("gitnexus remove -f", lambda p=p: subprocess.run(
+               fix=("gitnexus remove -f", lambda p=p: _repair_missing(ccfg, p, lambda: subprocess.run(
                    code.gitnexus_argv(ccfg, "remove", "-f", p), capture_output=True, text=True, timeout=60,
-                   env=code._gitnexus_env(ccfg), check=True) and None))
+                   env=code._gitnexus_env(ccfg), check=True) and None)))
     # 主仓库中指向缓存目录但目录已丢失的 worktree 登记（只注销这一条，不做全局 prune）
     if ccfg["roots"]:
         for repo in code.list_repos(ccfg):
@@ -564,7 +595,7 @@ def check_cache(r, ctx):
                 if os.path.realpath(os.path.dirname(p)) == base_real and not os.path.exists(p):
                     r.warn("仓库 %s 中有失效的 worktree 登记：%s" % (os.path.basename(repo), p),
                            fix=("git worktree remove --force（只注销这一条）",
-                                lambda repo=repo, p=p: code.git(repo, "worktree", "remove", "--force", p) and None))
+                                lambda repo=repo, p=p: _repair_missing(ccfg, p, lambda: code.git(repo, "worktree", "remove", "--force", p) and None)))
     preview = code.op_gc(ccfg, dry_run=True)
     if "将删除" in preview:
         r.warn("有闲置超期的 worktree：%s" % preview.splitlines()[0],
@@ -734,7 +765,7 @@ def check_logs(r, ctx, days):
                action="检查 python3 路径与脚本路径；手动运行 python3 %s/mcp_server.py 看是否报错" % SCRIPTS_DIR)
 
 
-def run_doctor(fix=False, connectivity=True, confirm_production=False, days=7, cli=False):
+def run_doctor(fix=False, connectivity=True, confirm_production=False, days=7, cli=False, structured=False):
     r = Report(fix)
     ctx = {"cli": cli}
     _guard(r, "配置", check_config, ctx)
@@ -749,6 +780,9 @@ def run_doctor(fix=False, connectivity=True, confirm_production=False, days=7, c
     _guard(r, "日志", check_logs, ctx, days)
     title = "# elk doctor %s（%s）" % (datetime.now().strftime("%Y-%m-%d %H:%M"),
                                       "fix 模式：已执行安全修复" if fix else "只诊断；安全修复需 fix=true")
+    if structured:
+        return {"title": title, "rows": [{"level": level, "message": _mask_text(str(msg)),
+                 "action": _mask_text(str(action)) if action else None} for level, msg, action, _ in r.rows]}
     return r.render(title)
 
 

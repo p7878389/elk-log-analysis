@@ -224,7 +224,7 @@ flowchart TD
 | `/api/admin/tasks` | GET | admin | `200`；列出最近后台任务（排队/运行/成功/失败、关联日志与提交者） |
 | `/api/admin/tasks/<id>` | GET | admin | `200`；回查单个任务进度、结果、失败原因与关联日志 |
 | `/api/admin/tokens` | GET / POST | admin | `200`；`GET` 读取原始 `tokens.json` + `ELK_HTTP_TOKENS` 合并视图（含 `disabled` 成员及 7d 统计）；`POST` 加锁原子写入并即时刷新内存快照，一次性返回明文与客户端配置，记入 `admin_audit.log` |
-| `/api/admin/tokens/<name>` | PATCH / DELETE | admin | `200`；修改 `prod/admin/code/disabled`、轮换 Token 或删除成员（保护最后一名有效管理员，即时刷新内存快照并记入 `admin_audit.log`） |
+| `/api/admin/tokens/<name>` | PATCH / DELETE | admin | `200`；PATCH 携带成员列表返回的 `version` 修改权限或轮换 Token（缺失返回 428，已过期返回 409）；DELETE 可携带版本核对后删除成员（保护最后一名有效管理员，即时刷新内存快照并记入 `admin_audit.log`） |
 | `/api/admin/envs` | GET | admin | `200`；复用 `elk_core.load_config()` 返回脱敏环境列表、`_layers` 来源与关联索引 |
 | `/api/admin/envs/export` | GET | admin | `200`；复用 `diag.export_array()` 返回脱敏数组配置 |
 | `/api/admin/gitlab/check` | POST | admin | `200`（带超时保护）；复用 `repo_sync.check_all()` 返回结构化 API + SSH/HTTPS 探测结果 |
@@ -261,9 +261,9 @@ flowchart TD
 | 方向 | 设计与验收 |
 | --- | --- |
 | 排障上下文 | 总览事件带时间窗口、环境、工具和事件标识进入调用列表；返回列表时恢复条件。`mcp.log` 坚持不保存原始查询语句或完整堆栈，仅允许记录低敏定位引用白名单：调 `elk_trace` / `elk_search(trace=...)` 时经格式校验与脱敏后记 `ref_trace_id`，调 `code_*` 时记 `ref_host` / `ref_repo`。仅当记录含有效引用时才显示对应入口（跳代码定位时预填 `env/host/repo`，堆栈从 ELK 追踪结果带入）。生产追踪重新校验权限和确认。验收同时覆盖有追踪数据的失败和缺少上下文的权限拒绝。 |
-| 后台任务 | 同步、建索引、准备 worktree、手动 clone、诊断及 GC 执行提交成功返回 HTTP 202 和任务 ID。按操作、规范化目标及影响结果的参数合并进行中的同类任务（仓库同步复用 `repo_sync._RUN_LOCK`，定时同步进行中时直接关联/复用而不重复触发）。管理员可通过 `GET /api/admin/tasks` 和 `GET /api/admin/tasks/<id>` 回查排队、运行、成功、失败，以及结果、失败原因和关联日志。任务元数据使用 Python 标准库 SQLite（`/data/cache/admin-tasks.db`，WAL 模式）持久化，自动保留最近 200 条或 30 天，绝不持久化任何临时 `access_token`；按类型限并发（`repo_sync` / `doctor` / `gc` 各最多 1 个并行，索引/准备/clone 合计最多 2 个并行，超额排队）。服务重启时，进程内线程任务（`doctor` / `repo_sync` / `gc` / `repos_clone`）标记为中断失败，独立 `nohup` 索引子进程（`start_index`）通过 `code_core._alive(pid)` 与 `_log_succeeded(log)` 核实真实状态后再更新。验收覆盖重复点击、刷新、重启恢复、失败重试及管理员鉴权。 |
+| 后台任务 | 同步、建索引、准备 worktree、手动 clone、诊断及 GC 执行提交成功返回 HTTP 202 和任务 ID。按操作、规范化目标及影响结果的参数合并进行中的同类任务（仓库同步复用 `repo_sync._RUN_LOCK`，定时同步进行中时直接关联/复用而不重复触发）。管理员可通过 `GET /api/admin/tasks` 和 `GET /api/admin/tasks/<id>` 回查排队、运行、成功、失败，以及结果、失败原因和关联日志。任务状态和待投递审计事件在同一事务提交，投递按事件 ID 查重，恢复中断时补记终态。任务元数据使用 Python 标准库 SQLite（`/data/cache/admin-tasks.db`，WAL 模式）持久化，自动保留最近 200 条或 30 天，绝不持久化任何临时 `access_token`；按类型限并发（`repo_sync` / `doctor` / `gc` 各最多 1 个并行，索引/准备/clone 合计最多 2 个并行，超额排队）。服务重启时，进程内线程任务（`doctor` / `repo_sync` / `gc` / `repos_clone`）标记为中断失败，独立 `nohup` 索引子进程（`start_index`）通过 `code_core._alive(pid)` 与 `_log_succeeded(log)` 核实真实状态后再更新。验收覆盖重复点击、刷新、重启恢复、失败重试及管理员鉴权。 |
 | 状态时效 | 各卡片返回采集时间和覆盖范围，分别显示未探测、采集失败、过期、有效。探测超时保留带时间的上次结果；单个数据源失败时其他卡片继续展示。 |
-| 管理变更审计 | 独立写入 `/data/cache/admin_audit.log`（JSONL，`10MB × 5` 轮转，与 `mcp.log` 分离并各自配备进程内线程安全写锁）。授权、撤权、轮换、删除、GC、手动同步、手动 clone 与 Doctor 修复均记录操作者、时间、动作、目标、结果及关联任务 ID；权限调整保存前后差异，轮换仅记事件。写审计失败时区分策略：权限/Token 变更 `fail-closed` 直接拒绝保安全；磁盘释放类自救操作（GC、删 worktree、Doctor 修复）`fail-open` 降级写 `stderr` 并在响应附 `audit_warning`。用一次成功操作和一次拒绝验证记录，并检查日志中没有凭据。 |
+| 管理变更审计 | 独立写入 `/data/cache/admin_audit.log`（JSONL，`10MB × 5` 轮转，与 `mcp.log` 分离并各自配备进程内线程安全写锁）。授权、撤权、轮换、删除、GC、手动同步、手动 clone 与 Doctor 修复均记录操作者、时间、动作、目标、结果及关联任务 ID；成员文件变更先记「已受理」，原子替换后记录同一操作 ID 的终态；仅终态表示成功或失败。权限调整保存前后差异，轮换仅记事件。写审计失败时区分策略：权限/Token 变更 `fail-closed` 直接拒绝保安全；磁盘释放类自救操作（GC、删 worktree、Doctor 修复）`fail-open` 降级写 `stderr` 并在响应附 `audit_warning`。用一次成功操作和一次拒绝验证记录，并检查日志中没有凭据。 |
 | 总览性能 | 首屏读取轻量状态和已有快照；磁盘扫描、审计聚合与非生产 ELK 探活全部按需懒触发后台刷新（无人访问零开销；TTL：磁盘 5 分钟、日志聚合 30 秒、非生产 ELK 探活 5 分钟），同一数据源同时只执行一次（单飞）；生产环境永不自动探活，仅在显式确认后探测。首次访问无快照显示待采集。验收以冷启动和十个并发刷新验证首屏请求不扫描目录、同一轮只启动一次扫描，并对照空载基线记录 MCP 调用 P95。 |
 
 ## 七、按可上线流程分批交付

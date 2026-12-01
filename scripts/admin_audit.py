@@ -35,17 +35,40 @@ def _rotate_audit_file(path):
     os.replace(path, path + ".1")
 
 
-def write_admin_audit(actor, action, target, ok, detail=None, diff=None, task_id=None, fail_closed=True):
+def _event_written(path, event_id):
+    """仅在上一次投递可能已经落盘时查重，常规写入无需扫描日志。"""
+    needle = json.dumps(event_id).encode("ascii")
+    for suffix in [""] + [".%d" % n for n in range(1, AUDIT_LOG_BACKUPS + 1)]:
+        try:
+            with open(path + suffix, "rb") as stream:
+                for line in stream:
+                    if needle in line:
+                        try:
+                            if json.loads(line).get("id") == event_id:
+                                return True
+                        except ValueError:
+                            continue
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def write_admin_audit(actor, action, target, ok, detail=None, diff=None, task_id=None, fail_closed=True,
+                      event_id=None, operation_id=None, phase=None, replay=False, timestamp=None):
     """写入独立管理变更审计（/data/cache/admin_audit.log）。
     权限类变更 fail_closed=True；磁盘自救操作 fail_closed=False（失败降级写 stderr 并返回告警文本）。"""
     rec = {
-        "id": "aud-" + uuid.uuid4().hex[:12],
-        "ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "id": event_id or "aud-" + uuid.uuid4().hex[:12],
+        "ts": timestamp or datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
         "actor": str(actor or ""),
         "action": str(action or ""),
         "target": diag._mask_text(target or "")[:200],
-        "ok": bool(ok),
+        "ok": None if ok is None else bool(ok),
     }
+    if phase:
+        rec["phase"] = phase
+    if operation_id:
+        rec["operation_id"] = operation_id
     if detail:
         rec["detail"] = diag._mask_text(detail)[:300]
     if diff is not None:
@@ -56,9 +79,13 @@ def write_admin_audit(actor, action, target, ok, detail=None, diff=None, task_id
     try:
         path = admin_audit_path()
         with _AUDIT_LOCK:
+            if replay and _event_written(path, event_id):
+                return None
             _rotate_audit_file(path)
             with open(path, "a", encoding="utf-8") as f:
                 f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
         return None
     except OSError as e:
         warn = "管理变更审计写入失败（%s）：%s" % (action, e)
@@ -69,7 +96,7 @@ def write_admin_audit(actor, action, target, ok, detail=None, diff=None, task_id
         return warn
 
 
-def read_admin_audit(days=30, actor=None, action=None, page=1, page_size=50):
+def read_admin_audit(days=30, actor=None, action=None, page=1, page_size=50, task_id=None):
     base = admin_audit_path()
     files = ["%s.%d" % (base, i) for i in range(AUDIT_LOG_BACKUPS, 0, -1)] + [base]
     cutoff = (datetime.now() - timedelta(days=max(1, days))).strftime("%Y-%m-%dT%H:%M:%S")
@@ -92,6 +119,8 @@ def read_admin_audit(days=30, actor=None, action=None, page=1, page_size=50):
     earliest = min((r["ts"] for r in all_recs), default=None)
     latest = max((r["ts"] for r in all_recs), default=None)
     filtered = [r for r in all_recs if r.get("ts", "") >= cutoff]
+    if task_id:
+        filtered = [r for r in filtered if r.get("task_id") == task_id]
     if actor:
         filtered = [r for r in filtered if r.get("actor") == actor]
     if action:
@@ -136,7 +165,7 @@ def _percentile(vals, p):
 
 
 def query_call_logs(days=7, hours=None, since=None, until=None, user=None, tool=None, env=None,
-                    cat=None, ok=None, event_id=None, page=1, page_size=50):
+                    cat=None, ok=None, event_id=None, page=1, page_size=50, user_limit=30):
     """解析 mcp.log.1 + mcp.log，返回覆盖范围、KPI、聚合统计、趋势与分页明细。"""
     now = datetime.now()
     until_dt = _parse_iso(until) if until else now
@@ -315,7 +344,7 @@ def query_call_logs(days=7, hours=None, since=None, until=None, user=None, tool=
         },
         "by_tool": tool_rows[:20],
         "by_cat": cat_rows,
-        "by_user": user_rows[:30],
+        "by_user": user_rows[:user_limit],
         "slow_calls": slow_calls,
         "trend": trend,
         "recent_incidents": recent_incidents[:10],

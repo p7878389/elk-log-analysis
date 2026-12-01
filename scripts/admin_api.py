@@ -1,6 +1,9 @@
 """管理员控制台的静态资源和 HTTP 路由。"""
 import os
 import urllib.parse
+import sqlite3
+import admin_tasks
+import admin_maintenance
 import elk_core as core
 
 from admin_auth import (
@@ -90,15 +93,32 @@ def handle_api(handler, http_mod, method, raw_path, body=b""):
     path = parsed.path.rstrip("/")
     qs = urllib.parse.parse_qs(parsed.query)
 
+    endpoint = path[len("/api/admin"):]
+    maintenance = endpoint in ("/tokens", "/tasks", "/storage/gc", "/storage/worktree", "/doctor", "/repos/sync") or endpoint.startswith(("/tokens/", "/tasks/"))
+    bearer = handler.headers.get("Authorization", "")[7:].strip()
+
     # 1. 严格具名管理员鉴权（含 IP 401 限流，无视 NO_AUTH）
     user, err_code, err_msg, err_headers, _ = authenticate_admin(handler, http_mod)
     if err_code:
+        if maintenance and method != "GET" and err_code == 403:
+            member = http_mod.TOKENS.lookup(bearer)
+            if member:
+                write_admin_audit(member["name"], endpoint, endpoint, False, detail=err_msg, fail_closed=False)
         return _send_json(handler, err_code, {"error": err_msg}, err_headers)
 
     # 2. 写接口严格同源校验
     origin_err = check_write_origin(handler, http_mod, method)
     if origin_err:
+        if maintenance:
+            write_admin_audit(user["name"], endpoint, endpoint, False, detail=origin_err, fail_closed=False)
         return _send_json(handler, 403, {"error": origin_err})
+
+    if maintenance:
+        status, payload = admin_maintenance.dispatch(http_mod, user, bearer, method, endpoint, body)
+        if status == 200 and payload.get("token"):
+            origin = normalize_origin(handler.headers.get("Origin"))[1]
+            payload["clients"] = admin_maintenance.client_configs(origin + http_mod.PATH)
+        return _send_json(handler, status, payload)
 
     server_port = handler.server.server_address[1] if getattr(handler, "server", None) else None
 
@@ -117,8 +137,12 @@ def handle_api(handler, http_mod, method, raw_path, body=b""):
             "write_origins": origin_policy["origins"],
             "write_hint": origin_policy["hint"],
             "tokens_storage": _tokens_writable_info(http_mod),
-            "batch": 1,
+            "batch": 2,
         })
+
+    if method == "GET" and path == "/api/admin/storage":
+        refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+        return _send_json(handler, 200, SNAPSHOTS.get("storage", force=refresh))
 
     if method == "GET" and path == "/api/admin/overview":
         force = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
@@ -128,6 +152,10 @@ def handle_api(handler, http_mod, method, raw_path, body=b""):
             "calls_24h": SNAPSHOTS.get("calls_24h", trigger_refresh=True, force=force),
             "elk_connectivity": SNAPSHOTS.get("elk_connectivity", trigger_refresh=True, force=force),
         }
+        storage = base["snapshots"]["storage"]
+        if storage["data"]:
+            storage["data"] = {k:v for k,v in storage["data"].items()
+                               if k not in ("worktrees", "repositories", "partitions", "volumes", "runtime", "errors")}
         return _send_json(handler, 200, base)
 
     if method == "GET" and path == "/api/admin/logs/calls":
@@ -151,9 +179,14 @@ def handle_api(handler, http_mod, method, raw_path, body=b""):
         return _send_json(handler, 200, data)
 
     if method == "GET" and path == "/api/admin/logs/audit":
+        try:
+            admin_tasks.flush_for_audit()
+        except (sqlite3.Error, OSError):
+            return _send_json(handler, 503, {"error": "任务审计尚未同步，请稍后重试"})
         data = read_admin_audit(
             days=_int_qs(qs, "days", 30),
             actor=(qs.get("actor") or [None])[0],
+            task_id=(qs.get("task_id") or [None])[0],
             action=(qs.get("action") or [None])[0],
             page=_int_qs(qs, "page", 1),
             page_size=_int_qs(qs, "page_size", 50),

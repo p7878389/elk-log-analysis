@@ -38,7 +38,7 @@
             <span id="top-version" class="pill mono muted"></span>
             <span id="top-health" class="pill pill-success">运行中</span>
           </div>
-          <div class="muted small">第 1 批交付：故障排查、服务总览、调用审计与运维日志</div>
+          <div class="muted small">故障排查、成员权限与运行维护</div>
         </div>
       </div>
       <div class="flex">
@@ -74,8 +74,11 @@
         </div>
 
         <div class="nav-group">
-          <div class="nav-group-title">后续批次规划</div>
-          <div class="muted small nav-planned">• 第 2 批：成员 Token CRUD、磁盘 GC、Doctor、后台任务</div>
+          <div class="nav-group-title">运行维护</div>
+          <button type="button" class="nav-btn" data-page="members">成员 Token</button>
+          <button type="button" class="nav-btn" data-page="storage">磁盘与缓存</button>
+          <button type="button" class="nav-btn" data-page="gc">闲置缓存清理</button>
+          <button type="button" class="nav-btn" data-page="tasks">后台任务与诊断</button>
           <div class="muted small nav-planned">• 第 3 批：ELK 追踪、堆栈源码定位、索引准备</div>
         </div>
 

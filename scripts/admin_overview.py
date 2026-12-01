@@ -1,6 +1,6 @@
 """总览的后台快照、采集任务和服务运行状态。"""
 import os
-import shutil
+from admin_storage import collect as _collect_storage_snapshot
 import threading
 import time
 from datetime import datetime
@@ -11,57 +11,6 @@ import repo_sync
 
 from admin_audit import query_call_logs
 from admin_auth import resolve_admin_origins
-
-
-def _collect_storage_snapshot():
-    ccfg = code.load_code_config()
-    cache = code._cache_dir(ccfg)
-    wt_dir = code._cache_dir(ccfg, "worktrees")
-    wt_total, wt_code_bytes, wt_idx_bytes = 0, 0, 0
-    wt_counts = {"total": 0, "fresh": 0, "stale": 0, "building": 0, "failed": 0, "missing": 0, "residue": 0}
-    for entry in sorted(os.listdir(wt_dir)):
-        wt = os.path.join(wt_dir, entry)
-        if not os.path.isdir(wt):
-            continue
-        size = code._du(wt)
-        wt_total += size
-        wt_counts["total"] += 1
-        if ".stale-" in entry or not os.path.exists(os.path.join(wt, ".git")):
-            wt_counts["residue"] += 1
-            wt_code_bytes += size
-            continue
-        gn_dir = os.path.join(wt, ".gitnexus")
-        idx_sz = code._du(gn_dir) if os.path.isdir(gn_dir) else 0
-        wt_idx_bytes += idx_sz
-        wt_code_bytes += max(0, size - idx_sz)
-        st = code.index_state(ccfg, wt, entry)
-        key = st.get("state") or "missing"
-        wt_counts[key] = wt_counts.get(key, 0) + 1
-    repos_bytes, repo_count = 0, 0
-    if ccfg["roots"]:
-        try:
-            rmap = code.repo_map(ccfg)
-            repo_count = len(rmap)
-            for p in rmap.values():
-                if os.path.isdir(p):
-                    repos_bytes += code._du(p)
-        except Exception:  # noqa: BLE001
-            pass
-    disk = shutil.disk_usage(cache)
-    return {
-        "cache_path": cache,
-        "disk_total_bytes": disk.total,
-        "disk_used_bytes": disk.used,
-        "disk_free_bytes": disk.free,
-        "disk_used_pct": round(100.0 * disk.used / disk.total, 1) if disk.total else 0.0,
-        "worktrees_bytes": wt_total,
-        "worktrees_code_bytes": wt_code_bytes,
-        "worktrees_index_bytes": wt_idx_bytes,
-        "repos_bytes": repos_bytes,
-        "repo_count": repo_count,
-        "worktree_counts": wt_counts,
-        "gc_policy": {"branch_days": ccfg["gc_days"], "exact_days": ccfg["gc_exact_days"], "lease_sec": ccfg["lease"]},
-    }
 
 
 def _collect_calls_24h_snapshot():

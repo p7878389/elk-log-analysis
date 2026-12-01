@@ -4,7 +4,11 @@ import { loadCalls } from "./calls.js";
 import { loadAdminAudit } from "./audit.js";
 import { loadOpLogs } from "./logs.js";
 
-registerPages({ overview: loadOverview, calls: loadCalls, audit: loadAdminAudit, logs: loadOpLogs });
+import { loadMembers } from "./members.js";
+import { loadStorage } from "./storage.js";
+import { loadGc, loadTasks } from "./maintenance.js";
+
+registerPages({ storage: loadStorage, members: loadMembers, gc: loadGc, tasks: loadTasks, overview: loadOverview, calls: loadCalls, audit: loadAdminAudit, logs: loadOpLogs });
 
 const THEME_KEY = "elk_admin_theme";
 

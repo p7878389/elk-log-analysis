@@ -90,25 +90,34 @@ class Tokens:
     """成员 token：tokens 文件按 (mtime_ns, size, ino) 自动重新加载，增删成员无需重启；ELK_HTTP_TOKENS 中的条目（static）
     启动时读取一次，与文件合并。只配置环境变量时，镜像默认的 tokens 文件路径不存在也可以正常使用。"""
 
-    def __init__(self, path, static=None):
-        self.path, self.static, self.mtime, self._stat_key = path, static, None, None
+    def __init__(self, path, static=None, legacy=None):
+        self.path, self.static, self.legacy = path, static, legacy
+        self.mtime, self._stat_key = None, None
         self.items, self.lock = [], threading.Lock()
 
     def _load(self):
-        if not self.path or (self.static is not None and not os.path.exists(self.path)):
-            if self.mtime != "env":
-                self.items, self.mtime, self._stat_key = list(self.static or []), "env", "env"
-                log("已加载 %d 个成员 token（ELK_HTTP_TOKENS）" % len(self.items))
+        paths = []
+        stamps = []
+        for path in (self.legacy, self.path):
+            if not path:
+                continue
+            try:
+                st = os.stat(path)
+            except FileNotFoundError:
+                if path == self.path and self.static is None and not paths:
+                    raise
+                continue
+            paths.append(path)
+            stamps.append((path, st.st_mtime_ns, st.st_size, st.st_ino))
+        if tuple(stamps) == self._stat_key:
             return
-        st = os.stat(self.path)
-        stat_key = (getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_size, st.st_ino)
-        if stat_key == self._stat_key:
-            return
-        with open(self.path, encoding="utf-8") as f:
-            items = token_items(json.load(f))
-        self.items, self.mtime, self._stat_key = (self.static or []) + items, st.st_mtime, stat_key
-        log("已加载 %d 个成员 token（%s%s）" % (len(self.items), self.path,
-                                          "，含 ELK_HTTP_TOKENS" if self.static is not None else ""))
+        items = list(self.static or [])
+        for path in paths:
+            with open(path, encoding="utf-8") as f:
+                items.extend(token_items(json.load(f)))
+        self.items, self._stat_key = items, tuple(stamps)
+        self.mtime = st.st_mtime if paths else "env"
+        log("已加载 %d 个成员 token" % len(items))
 
     def lookup(self, token):
         with self.lock:
@@ -124,7 +133,7 @@ class Tokens:
         return None
 
 
-TOKENS = Tokens(TOKENS_FILE) if TOKENS_FILE or TOKENS_ENV else None
+TOKENS = Tokens(TOKENS_FILE, legacy="/config/tokens.json" if TOKENS_FILE == "/data/tokens.json" else None) if TOKENS_FILE or TOKENS_ENV else None
 ANONYMOUS = {"name": "anonymous", "prod": True, "admin": True, "code": True}
 
 
@@ -460,7 +469,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         if self._is_admin_api():
-            return admin_api.handle_api(self, sys.modules[__name__], "DELETE", self.path)
+            body, ok = self._read_body()
+            if ok:
+                return admin_api.handle_api(self, sys.modules[__name__], "DELETE", self.path, body)
+            return
         if self._is_gitnexus():
             return self._proxy_gitnexus()
         self._send(405, headers={"Allow": "POST"})  # elk MCP 无状态，没有会话可结束

@@ -223,7 +223,7 @@ def _tokens_writable_info(http_mod):
     if not path:
         return {"writable": False, "path": "", "reason": "未设置 ELK_HTTP_TOKENS_FILE（当前仅使用环境变量）"}
     if os.path.exists(path):
-        writable = os.access(path, os.W_OK)
+        writable = os.access(path, os.W_OK) and os.access(os.path.dirname(os.path.abspath(path)), os.W_OK)
         return {"writable": writable, "path": path, "reason": "" if writable else "tokens 文件不可写（可能为只读挂载）"}
     parent = os.path.dirname(os.path.abspath(path))
     writable = os.path.isdir(parent) and os.access(parent, os.W_OK)

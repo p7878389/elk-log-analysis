@@ -890,6 +890,17 @@ def remove_stale_dir(cfg, path):
     shutil.rmtree(path, ignore_errors=True)
 
 
+def worktree_protected(cfg, name):
+    age = _lease_age(cfg, name)
+    if age is not None and age < cfg["lease"]:
+        return True
+    try:
+        with open(_index_file(cfg, name), encoding="utf-8") as f:
+            return _alive(json.load(f).get("pid"))
+    except FileNotFoundError:
+        return False
+
+
 def op_gc(cfg, dry_run=False, days=None, exact_days=None):
     """清理闲置的缓存 worktree 与其 GitNexus 索引：分支 worktree 默认 10 天、按 commit 的 worktree 默认 3 天未使用即删除。
     跳过：索引构建中、使用中（ELK_CODE_LEASE 内）；只处理缓存目录，不碰用户仓库自己的 .gitnexus。"""
@@ -900,7 +911,11 @@ def op_gc(cfg, dry_run=False, days=None, exact_days=None):
     lines, freed = [], 0
     for entry in sorted(os.listdir(base)):
         wt = os.path.join(base, entry)
-        if not os.path.isdir(wt):
+        try:
+            original = os.lstat(wt)
+        except FileNotFoundError:
+            continue
+        if not os.path.isdir(wt) or os.path.islink(wt):
             continue
         stale_dir = ".stale-" in entry
         name = entry.split(".stale-")[0]
@@ -922,7 +937,12 @@ def op_gc(cfg, dry_run=False, days=None, exact_days=None):
             freed += size
             continue
         with _Lock(cfg, "wt-" + name):
-            if not stale_dir and (now - _last_used(cfg, wt, name)) / 86400 < limit:  # 加锁后复核，防止刚被使用
+            try:
+                current = os.lstat(wt)
+            except FileNotFoundError:
+                continue
+            if (not os.path.samestat(original, current) or worktree_protected(cfg, name)
+                    or (time.time() - _last_used(cfg, wt, name)) / 86400 < limit):
                 lines.append("保留 %-45s 加锁复核时发现刚被使用" % entry)
                 continue
             steps = _remove_worktree(cfg, wt, name) if not stale_dir else (remove_stale_dir(cfg, wt) or ["rmtree"])

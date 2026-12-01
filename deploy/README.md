@@ -62,7 +62,7 @@ Windows（Docker Desktop）在部署目录用 PowerShell 运行 `docker-up.ps1`�
 | 镜像与端口 | `ELK_IMAGE`、`ELK_HTTP_PUBLISH`、`COMPOSE_PROFILES` | 一般由 `docker-up.sh` 的 `--image` / `--load` / `--publish` / `--tls` 写入 |
 | HTTP 服务 | `ELK_HTTP_DISABLED_TOOLS`、`ELK_HTTP_ALLOWED_ORIGINS`、`ELK_HTTP_CERT` / `ELK_HTTP_KEY` | 证书等文件放在 `config/`（容器内 `/config`） |
 
-也可以继续用文件：`config/envs.json`（环境；密码可直接写明文，也可写 `env:变量名` 引用 `.env` 中的值）和 `config/tokens.json`（成员 token）。两种方式同时存在时，ELK 环境以环境变量为准（`.env` 中留着 `ELK_ENVS` / `ELK_ENVIRONMENTS` 时 `envs.json` 不生效，用文件时要注释掉模板里的这几行），成员 token 合并生效。文件方式的好处是修改 `tokens.json` 不用重启。
+也可以继续用文件：`config/envs.json`（环境；密码可直接写明文，也可写 `env:变量名` 引用 `.env` 中的值）和 `config/tokens.json`（成员 token）。两种方式同时存在时，ELK 环境以环境变量为准（`.env` 中留着 `ELK_ENVS` / `ELK_ENVIRONMENTS` 时 `envs.json` 不生效，用文件时要注释掉模板里的这几行），成员 token 合并生效。通过管理控制台新增的成员写入数据卷中的 `/data/tokens.json`，权限为 `0600`，修改后即时生效。已有 `/config/tokens.json` 与环境变量作为只读来源合并展示；只读配置可在控制台生成修改片段。
 
 **存储目录**：默认都用 Docker 数据卷（`docker volume ls` 中的 `elk-mcp_*`），在 `.env` 中写宿主机绝对路径即可改到指定磁盘：
 
