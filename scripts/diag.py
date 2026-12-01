@@ -13,8 +13,10 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import traceback
+import uuid
 from datetime import datetime
 
 import code_core as code
@@ -41,6 +43,8 @@ CATEGORIES = [
      "网络不通：检查 VPN/内网 DNS；需要代理时配置 ELK_<ENV>_PROXY"),
     ("keychain", re.compile(r"钥匙串"), "warn", "钥匙串缺少凭据：按报错提示，由用户自己在终端执行 security add-generic-password"),
     ("prod_guard", re.compile(r"生产环境"), "info", "生产保护拦截（预期行为）"),
+    ("perm_denied", re.compile(r"没有源码查看权限|仅管理员|只有管理员|已在服务端禁用|团队共享的 GitNexus 为只读"), "info",
+     "权限或服务端策略拦截（预期行为）"),
     ("unmapped_service", re.compile(r"未能把 .* 映射"), "info", "服务映射不到代码：在 ELK_CODE_SERVICE_MAP 中配置，或传 repo/module"),
     ("bad_arg", re.compile(r"未知环境|必须是整数|需要 host、service 或 repo|未从 stack 中解析|没有仓库|重名，请使用"), "info",
      "调用参数错误（环境名/仓库名写错、缺参数）：用 elk_envs / code_services 核对"),
@@ -61,6 +65,49 @@ def classify(msg):
 
 # ---------------------------------------------------------------- 结构化调用日志
 
+_LOG_LOCK = threading.Lock()
+_CALL_CTX = threading.local()
+_SAFE_TRACE_REF = re.compile(r"^[A-Za-z0-9_.:-]{4,128}$")
+_SAFE_NAME_REF = re.compile(r"^[A-Za-z0-9_./:@-]{1,160}$")
+
+
+def set_call_user(user):
+    """为当前请求线程设置调用成员名，供 mcp_server.handle() 写 mcp.log 时自动带入。"""
+    _CALL_CTX.user = user or ""
+
+
+def get_call_user():
+    return getattr(_CALL_CTX, "user", "") or ""
+
+
+def _mask_text(text):
+    msg = str(text)
+    for pattern, repl in core.MASK_RULES:
+        msg = pattern.sub(repl, msg)
+    return msg
+
+
+def _extract_safe_refs(tool, args):
+    """低敏定位引用白名单：仅提取经格式校验与脱敏的 traceId、host、repo，绝不保存自由查询或堆栈。"""
+    if not isinstance(args, dict) or not tool:
+        return {}
+    refs = {}
+    if tool in ("elk_trace", "elk_search"):
+        raw = args.get("trace_id") if tool == "elk_trace" else args.get("trace")
+        if isinstance(raw, str):
+            val = _mask_text(raw.strip())
+            if _SAFE_TRACE_REF.fullmatch(val):
+                refs["ref_trace_id"] = val
+    elif tool.startswith("code_"):
+        for src_key, dst_key in (("host", "ref_host"), ("repo", "ref_repo")):
+            raw = args.get(src_key)
+            if isinstance(raw, str):
+                val = _mask_text(raw.strip())
+                if _SAFE_NAME_REF.fullmatch(val):
+                    refs[dst_key] = val
+    return refs
+
+
 def log_path():
     return os.path.join(code._cache_dir(code.load_code_config()), "mcp.log")
 
@@ -74,27 +121,37 @@ def exc_where(exc):
     return "%s:%d %s" % (os.path.basename(f.filename), f.lineno, f.name)
 
 
-def log_call(tool, args, ok, ms, err=None, where=None, healed=None):
-    """每次工具调用一行 JSON：不记录参数值（只记键名与 env）、不记录日志内容与凭据。写日志失败不影响调用。"""
+def log_call(tool, args, ok, ms, err=None, where=None, healed=None, user=None, include_refs=True):
+    """每次工具调用一行 JSON：不记录原始查询参数值与日志内容、凭据；仅按白名单记录低敏定位引用。
+    使用进程内写锁保证多线程 HTTP 下追加与轮转安全；写日志失败不影响调用。"""
     try:
-        rec = {"ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "pid": os.getpid(), "tool": tool,
-               "env": (args or {}).get("env") or "", "args": sorted((args or {}).keys()), "ok": ok, "ms": ms}
+        who = get_call_user() if user is None else (user or "")
+        rec = {"id": "evt-" + uuid.uuid4().hex[:12],
+               "ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+               "pid": os.getpid(), "tool": tool,
+               "env": (args or {}).get("env") or "",
+               "args": sorted((args or {}).keys()), "ok": ok, "ms": int(ms)}
+        if who:
+            rec["user"] = who
+        if include_refs:
+            rec.update(_extract_safe_refs(tool, args))
         if err:
-            msg = str(err)
-            for pattern, repl in core.MASK_RULES:
-                msg = pattern.sub(repl, msg)
+            msg = _mask_text(err)
             rec.update(cat=classify(msg)[0], err=msg[:300])
         if where:
             rec["where"] = where
         if healed:
             rec["healed"] = healed
         path = log_path()
-        if os.path.exists(path) and os.path.getsize(path) > LOG_MAX:
-            os.replace(path, path + ".1")
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        line = json.dumps(rec, ensure_ascii=False) + "\n"
+        with _LOG_LOCK:
+            if os.path.exists(path) and os.path.getsize(path) > LOG_MAX:
+                os.replace(path, path + ".1")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+        return rec
     except Exception:  # noqa: BLE001
-        pass
+        return None
 
 
 # ---------------------------------------------------------------- MCP 实际配置

@@ -1,0 +1,172 @@
+import { el, pill } from "./dom.js";
+
+export const TOKEN_KEY = "elk_admin_bearer_token";
+
+export const appState = {
+  token: "",
+  me: null,
+  page: "overview",
+  overview: null,
+  callsFilter: {
+    days: 7,
+    hours: null,
+    user: "",
+    tool: "",
+    env: "",
+    cat: "",
+    ok: "",
+    event_id: "",
+    page: 1,
+    page_size: 50,
+    from_overview: false,
+  },
+  callsSavedFilter: null,
+  callsData: null,
+  auditFilter: { days: 30, actor: "", action: "", page: 1 },
+  auditData: null,
+  logFiles: [],
+  selectedLog: "sync.log",
+  logLines: 200,
+  logGrep: "",
+  logAutoRefresh: false,
+  logData: null,
+};
+
+let viewRequest = 0;
+
+async function apiFetch(path, options, requestId) {
+  const opts = Object.assign({ method: "GET", headers: {} }, options || {});
+  opts.headers = Object.assign({}, opts.headers, { Authorization: "Bearer " + appState.token });
+  const resp = await fetch(path, opts);
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch {
+    data = { error: "服务端返回非 JSON 响应（HTTP " + resp.status + "）" };
+  }
+  if (!resp.ok) {
+    const err = new Error((data && data.error) || ("HTTP " + resp.status));
+    err.status = resp.status;
+    err.data = data;
+    if (resp.status === 401 && (requestId === undefined || requestId === viewRequest)) {
+      logout("会话已失效或 Token 无效，请重新登录");
+    }
+    throw err;
+  }
+  return data;
+}
+
+export function showLogin(errMsg) {
+  stopPolling();
+  document.getElementById("app-shell").classList.add("hidden");
+  document.getElementById("login-view").classList.remove("hidden");
+  const errBox = document.getElementById("login-error");
+  if (errMsg) {
+    errBox.textContent = errMsg;
+    errBox.classList.remove("hidden");
+  } else {
+    errBox.classList.add("hidden");
+  }
+}
+
+export function logout(reason) {
+  ++viewRequest;
+  appState.token = "";
+  appState.me = null;
+  sessionStorage.removeItem(TOKEN_KEY);
+  showLogin(reason || "");
+}
+
+let timer;
+let loaders;
+
+export function registerPages(pages) {
+  loaders = pages;
+}
+
+export function stopPolling() {
+  clearTimeout(timer);
+}
+
+export function pollAfter(delay, callback) {
+  stopPolling();
+  const scheduledFor = viewRequest;
+  timer = setTimeout(() => {
+    if (scheduledFor === viewRequest) callback();
+  }, delay);
+}
+
+export async function loadView(path, failureMessage, onSuccess, onSettled) {
+  stopPolling();
+  const requestId = ++viewRequest;
+  try {
+    const data = await apiFetch(path, undefined, requestId);
+    if (requestId === viewRequest) await onSuccess(data);
+  } catch (error) {
+    if (requestId === viewRequest && error.status !== 401) {
+      document.getElementById("main").replaceChildren(
+        el("div", {className: "card alert alert-error", text: failureMessage + error.message})
+      );
+    }
+  } finally {
+    if (requestId === viewRequest && onSettled) onSettled();
+  }
+}
+
+export async function verifyAndEnter(token) {
+  const btn = document.getElementById("login-btn");
+  const errBox = document.getElementById("login-error");
+  errBox.classList.add("hidden");
+  btn.disabled = true;
+  btn.textContent = "验证中...";
+  try {
+    appState.token = token.trim();
+    const me = await apiFetch("/api/admin/me");
+    appState.me = me;
+    sessionStorage.setItem(TOKEN_KEY, appState.token);
+    renderShellHeader();
+    document.getElementById("login-view").classList.add("hidden");
+    document.getElementById("app-shell").classList.remove("hidden");
+    navigate("overview");
+  } catch (e) {
+    appState.token = "";
+    sessionStorage.removeItem(TOKEN_KEY);
+    errBox.textContent = e.message || "登录失败";
+    errBox.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "验证并进入控制台";
+  }
+}
+
+function renderShellHeader() {
+  const me = appState.me;
+  if (!me) return;
+  document.getElementById("top-version").textContent = "v" + (me.server_version || "1.0.0");
+  document.getElementById("top-user").textContent = "管理员: " + me.user.name;
+  const perms = document.getElementById("top-perms");
+  perms.replaceChildren();
+  if (me.user.admin) perms.append(pill("admin", "primary"));
+  if (me.user.prod) perms.append(pill("prod", "error"));
+  if (me.user.code) perms.append(pill("code", "success"));
+
+  const banner = document.getElementById("origin-banner");
+  if (!me.write_enabled && me.write_hint) {
+    banner.textContent = "只读模式提示：" + me.write_hint;
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+/* ---------------- 导航 ---------------- */
+
+export function navigate(page) {
+  ++viewRequest;
+  stopPolling();
+  appState.page = page;
+  document.querySelectorAll(".nav-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.page === page);
+  });
+  loaders[page]();
+}

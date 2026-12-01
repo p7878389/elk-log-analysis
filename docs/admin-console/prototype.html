@@ -1,0 +1,1200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>elk-mcp 管理员运维控制台 · 离线交互原型</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --sidebar: #ffffff;
+      --card: #ffffff;
+      --content: #f1f5f9;
+      --border: #e2e8f0;
+      --fg: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+      --link: #2563eb;
+      --chart-1: #2563eb;
+      --chart-2: #0ea5e9;
+      --chart-3: #8b5cf6;
+      --chart-4: #f59e0b;
+      --chart-5: #10b981;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    }
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --sidebar: #0f172a;
+      --card: #111c33;
+      --content: #0b1324;
+      --border: #1e293b;
+      --fg: #e2e8f0;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-fg: #ffffff;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --error: #ef4444;
+      --link: #60a5fa;
+      --chart-1: #3b82f6;
+      --chart-2: #38bdf8;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #34d399;
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      font-size: 13px;
+      line-height: 1.5;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .muted { color: var(--muted); }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--sidebar);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 32px; height: 32px; border-radius: 8px;
+      background: var(--primary); color: var(--primary-fg);
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: 14px;
+    }
+    .layout { flex: 1; display: flex; min-height: 0; }
+    .sidebar {
+      width: 244px; flex-shrink: 0;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      padding: 14px 12px;
+      display: flex; flex-direction: column; gap: 16px;
+    }
+    .nav-group-title {
+      padding: 0 10px; margin-bottom: 6px;
+      font-size: 11px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.05em; color: var(--muted);
+    }
+    .nav-btn {
+      display: flex; align-items: center; justify-content: space-between;
+      width: 100%; padding: 8px 10px; margin-bottom: 3px;
+      border-radius: 8px; border: 1px solid transparent;
+      background: transparent; color: var(--muted);
+      font-size: 13px; cursor: pointer; text-align: left;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+    .nav-btn:hover { background: var(--content); color: var(--fg); }
+    .nav-btn.active {
+      background: var(--content); color: var(--fg);
+      border-color: var(--border); font-weight: 600;
+    }
+    .main { flex: 1; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .flex { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .grid { display: grid; gap: 14px; }
+    .grid-2 { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+    .grid-3 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+    .grid-4 { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+    .grid-5 { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+    .subcard {
+      background: var(--content);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    h1 { margin: 0; font-size: 18px; font-weight: 700; }
+    h2 { margin: 0; font-size: 14px; font-weight: 600; }
+    .kpi-val { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 4px 0; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 999px; font-size: 12px;
+      border: 1px solid var(--border); white-space: nowrap;
+    }
+    .btn {
+      padding: 6px 12px; border-radius: 8px; font-size: 12px;
+      border: 1px solid var(--border); background: var(--card);
+      color: var(--fg); cursor: pointer; font-weight: 500;
+    }
+    .btn:hover { border-color: var(--primary); }
+    .btn-primary {
+      background: var(--primary); color: var(--primary-fg);
+      border-color: var(--primary);
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-danger { color: var(--error); border-color: var(--error); }
+    .link-btn {
+      background: none; border: none; padding: 0;
+      color: var(--link); text-decoration: underline;
+      cursor: pointer; font-size: 12px;
+    }
+    .tabs {
+      display: inline-flex; gap: 4px; padding: 4px;
+      background: var(--content); border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .tab-btn {
+      padding: 5px 12px; border-radius: 6px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); cursor: pointer; font-size: 12px;
+    }
+    .tab-btn.active {
+      background: var(--card); color: var(--fg);
+      border-color: var(--border); font-weight: 600;
+    }
+    input, select, textarea {
+      background: var(--content); color: var(--fg);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 10px; font-size: 12px; outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
+    th { color: var(--muted); font-weight: 600; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    td { padding: 9px 10px 9px 0; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    .table-wrap { overflow-x: auto; }
+    .code-block {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px; line-height: 1.55;
+      background: var(--content); border: 1px solid var(--border);
+      border-radius: 8px; padding: 10px 12px;
+      overflow-x: auto; white-space: pre;
+    }
+    .bar-track {
+      background: var(--content); border: 1px solid var(--border);
+      border-radius: 999px; overflow: hidden; display: flex;
+    }
+    .stack { display: flex; flex-direction: column; gap: 10px; }
+    .toast {
+      position: fixed; right: 18px; bottom: 18px; z-index: 50;
+      background: var(--card); border: 1px solid var(--primary);
+      color: var(--fg); padding: 9px 14px; border-radius: 10px;
+      font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+      display: none;
+    }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55);
+      display: none; align-items: center; justify-content: center; z-index: 40; padding: 16px;
+    }
+    .modal {
+      width: 100%; max-width: 480px; background: var(--card);
+      border: 1px solid var(--border); border-radius: 12px; padding: 18px;
+    }
+    @media (max-width: 860px) {
+      .layout { flex-direction: column; }
+      .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo mono">E</div>
+      <div>
+        <div class="flex">
+          <strong style="font-size:14px;">elk-mcp 管理员运维控制台</strong>
+          <span class="pill mono muted">v1.0.0 · HTTP :8765</span>
+          <span class="pill" style="border-color: var(--success); color: var(--success);">● 运行正常</span>
+        </div>
+        <div class="muted" style="font-size:12px;">离线交互设计原型 · 对应 scripts/mcp_http.py 全部 13 个工具、Token CRUD 与后台组件</div>
+      </div>
+    </div>
+    <div class="flex">
+      <span class="pill muted">GitNexus MCP: <strong style="color: var(--success);">在线 :8767</strong></span>
+      <span class="pill muted">管理员: <strong style="color: var(--fg);">martin</strong></span>
+      <span class="pill" style="border-color: var(--primary); color: var(--primary);">admin</span>
+      <span class="pill" style="border-color: var(--error); color: var(--error);">prod</span>
+      <span class="pill" style="border-color: var(--success); color: var(--success);">code</span>
+      <button class="btn" onclick="toggleTheme()" id="theme-btn">切换深色主题</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div>
+        <div class="nav-group-title">运维监控</div>
+        <button class="nav-btn active" data-page="overview"><span>① 总览与服务状态</span><span style="color:var(--success);">●</span></button>
+        <button class="nav-btn" data-page="storage"><span>② 磁盘与缓存空间</span><span class="mono muted" style="font-size:12px;">18.4G</span></button>
+        <button class="nav-btn" data-page="doctor"><span>③ 系统诊断 Doctor</span><span class="mono" style="font-size:11px;padding:1px 6px;border-radius:4px;background:var(--warning);color:#fff;">4W</span></button>
+      </div>
+      <div>
+        <div class="nav-group-title">配置与安全</div>
+        <button class="nav-btn" data-page="auth"><span>④ 认证与权限管理</span><span class="mono muted" style="font-size:12px;" id="nav-token-count">5人</span></button>
+      </div>
+      <div>
+        <div class="nav-group-title">工作台与日志</div>
+        <button class="nav-btn" data-page="elk"><span>⑤ ELK 业务日志分析</span><span class="mono muted" style="font-size:12px;">8工具</span></button>
+        <button class="nav-btn" data-page="code"><span>⑥ 代码映射与堆栈定位</span><span class="mono muted" style="font-size:12px;">4工具</span></button>
+        <button class="nav-btn" data-page="audit"><span>⑦ MCP 审计与运维日志</span><span class="mono muted" style="font-size:12px;">4日志</span></button>
+      </div>
+      <div class="subcard" style="margin-top:auto;font-size:12px;">
+        <strong>安全边界说明</strong>
+        <div class="muted" style="margin-top:4px;">
+          • 仅管理员 Token 可访问<br/>
+          • 凭据永不回传前端<br/>
+          • 生产查询须二次确认<br/>
+          • Doctor 修复仅限缓存态
+        </div>
+      </div>
+    </aside>
+
+    <main id="main" class="main"></main>
+  </div>
+
+  <!-- 新增成员 Token 弹窗 -->
+  <div id="token-modal" class="modal-backdrop">
+    <div class="modal stack">
+      <div class="row">
+        <h2>新增成员 Token</h2>
+        <button class="link-btn" onclick="closeTokenModal()">关闭</button>
+      </div>
+      <div class="stack">
+        <label style="font-size:12px;">成员名（如 alice、ops-bot）
+          <input id="new-member-name" placeholder="请输入英文/数字成员名" style="width:100%;margin-top:4px;" />
+        </label>
+        <div class="flex" style="gap:14px;">
+          <label><input type="checkbox" id="new-member-code" checked /> 查源码 (code)</label>
+          <label><input type="checkbox" id="new-member-prod" /> 查生产 (prod)</label>
+          <label><input type="checkbox" id="new-member-admin" /> 管理员 (admin)</label>
+        </div>
+        <div class="muted" style="font-size:12px;">提交后将原子写入 <span class="mono">/data/tokens.json</span>（仅存 SHA-256），明文 Token 仅展示这一次。</div>
+        <div class="row" style="justify-content:flex-end;">
+          <button class="btn" onclick="closeTokenModal()">取消</button>
+          <button class="btn btn-primary" onclick="createMemberToken()">生成并保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const state = {
+      theme: window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+      page: 'overview',
+      authTab: 'tokens',
+      elkTab: 'search',
+      codeTab: 'repos',
+      auditTab: 'calls',
+      elkEnv: 'test',
+      prodConfirmed: false,
+      gcPreview: false,
+      gcDone: false,
+      doctorFixed: false,
+      gitlabChecked: false,
+      selectedLogFile: 'sync.log',
+      generatedToken: null,
+      tokens: [
+        { name: 'martin', source: 'file', sha: '8f3a91c2', prod: true, admin: true, code: true, disabled: false, calls7d: 412, lastSeen: '2 分钟前' },
+        { name: 'alice', source: 'file', sha: '4d12e8b0', prod: true, admin: false, code: true, disabled: false, calls7d: 268, lastSeen: '18 分钟前' },
+        { name: 'bob', source: 'file', sha: 'a90c11f7', prod: false, admin: false, code: true, disabled: false, calls7d: 145, lastSeen: '1 小时前' },
+        { name: 'qa-bot', source: 'env', sha: '3e771b9a', prod: false, admin: false, code: false, disabled: false, calls7d: 89, lastSeen: '3 小时前' },
+        { name: 'intern-01', source: 'file', sha: 'cc4821d3', prod: false, admin: false, code: false, disabled: true, calls7d: 0, lastSeen: '12 天前' },
+      ],
+      worktrees: [
+        { name: 'order-platform@master', type: 'branch', commit: 'a81f2c904', index: 'fresh', codeGB: 0.42, idxGB: 1.85, idleDays: 0.2, gcLimit: 10, leased: true, dirty: false },
+        { name: 'order-platform@beta', type: 'branch', commit: 'f3c901b22', index: 'fresh', codeGB: 0.41, idxGB: 1.80, idleDays: 0.8, gcLimit: 10, leased: false, dirty: false },
+        { name: 'acme-crm-manager@master', type: 'branch', commit: '91bc04d18', index: 'building', codeGB: 0.35, idxGB: 1.12, idleDays: 0.0, gcLimit: 10, leased: true, dirty: false },
+        { name: 'pay-core@7d21a9f0c3', type: 'exact', commit: '7d21a9f0c3', index: 'fresh', codeGB: 0.28, idxGB: 0.94, idleDays: 4.6, gcLimit: 3, leased: false, dirty: false },
+        { name: 'legacy-gateway@beta', type: 'branch', commit: '11a0fe214', index: 'failed', codeGB: 0.19, idxGB: 0.46, idleDays: 12.3, gcLimit: 10, leased: false, dirty: true },
+        { name: 'user-center@beta.stale-17329012', type: 'stale', commit: '-', index: 'missing', codeGB: 0.31, idxGB: 0.62, idleDays: 14.1, gcLimit: 10, leased: false, dirty: false },
+      ],
+      serviceTestInput: 'order-gateway-hw-6f8b9c7d9-x9k2p',
+      locateInput: '', locateContext: null, traceId: 'tr-98f1a2c04e12'
+    };
+
+    function applyTheme() {
+      document.documentElement.setAttribute('data-theme', state.theme);
+      document.getElementById('theme-btn').textContent = state.theme === 'dark' ? '切换浅色主题' : '切换深色主题';
+    }
+    function toggleTheme() {
+      state.theme = state.theme === 'dark' ? 'light' : 'dark';
+      applyTheme();
+    }
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window.__t);
+      window.__t = setTimeout(() => { el.style.display = 'none'; }, 2800);
+    }
+    function pill(text, colorVar) {
+      return `<span class="pill" style="border-color: var(--${colorVar}); color: var(--${colorVar});">${text}</span>`;
+    }
+
+    function renderOverview() {
+      return `
+        <div class="row">
+          <div>
+            <h1>总览与服务状态</h1>
+            <div class="muted">实时监控 elk-mcp HTTP 服务、托管 GitNexus 进程、4 个后台调度线程与核心水位</div>
+          </div>
+          <div class="flex">
+            <button class="btn" onclick="navigate('doctor')">运行 Doctor 自检</button>
+            <button class="btn btn-primary" onclick="startTask('仓库同步','GitLab')">立即同步 GitLab 仓库</button>
+          </div>
+        </div>
+
+        <div class="grid grid-4">
+          <div class="card">
+            <div class="row"><span class="muted">ELK 环境连通</span>${pill('3 / 3 可用', 'success')}</div>
+            <div class="kpi-val">3 <span class="muted" style="font-size:12px;font-weight:400;">dev · test · prod(保护)</span></div>
+            <div class="muted">默认环境：<strong class="mono" style="color:var(--fg);">test</strong>（非生产）</div>
+          </div>
+          <div class="card">
+            <div class="row"><span class="muted">近 24h MCP 调用</span>${pill('成功率 97.4%', 'success')}</div>
+            <div class="kpi-val">1,284 <span class="muted" style="font-size:12px;font-weight:400;">次</span></div>
+            <div class="muted">P95 <strong class="mono" style="color:var(--fg);">1.42s</strong> · 自愈 <strong class="mono" style="color:var(--fg);">6次</strong></div>
+          </div>
+          <div class="card">
+            <div class="row"><span class="muted">磁盘占用 (/data + /repos)</span>${pill('水位 74%', 'warning')}</div>
+            <div class="kpi-val">${state.gcDone ? '15.6' : '18.4'} GB <span class="muted" style="font-size:12px;font-weight:400;">/ 25 GB</span></div>
+            <div class="muted">worktrees+索引占 <strong class="mono" style="color:var(--fg);">${state.gcDone ? '11.8' : '14.2'} GB</strong></div>
+          </div>
+          <div class="card">
+            <div class="row"><span class="muted">代码仓库 & GitNexus 索引</span>${pill('1 构建中', 'primary')}</div>
+            <div class="kpi-val">42 <span class="muted" style="font-size:12px;font-weight:400;">仓库 · 16 索引就绪</span></div>
+            <div class="muted">失败索引 <strong style="color:var(--error);">1</strong> · 成员 <strong class="mono" style="color:var(--fg);">${state.tokens.length}</strong></div>
+          </div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card stack">
+            <div class="row"><h2>核心服务与托管进程</h2><span class="muted">scripts/*.py 最新修改：今日 10:15</span></div>
+            <div class="subcard row">
+              <div>
+                <strong>elk-mcp HTTP Server <span class="mono muted">pid 14</span></strong>
+                <div class="muted">监听 0.0.0.0:8765/mcp · Bearer Token 鉴权 · 代码版本：最新</div>
+              </div>
+              ${pill('在线 · 6d 4h', 'success')}
+            </div>
+            <div class="subcard row">
+              <div>
+                <strong>托管 GitNexus MCP <span class="mono muted">pid 39</span></strong>
+                <div class="muted">127.0.0.1:8767 → /gitnexus/mcp · v1.6.12 (node v22.19.0) · 只读</div>
+              </div>
+              <div class="flex">${pill('重启 0 次', 'success')}<button class="link-btn" onclick="openLogFile('gitnexus-mcp.log')">日志</button></div>
+            </div>
+            <div class="subcard row">
+              <div>
+                <strong>安全策略摘要</strong>
+                <div class="muted">禁用工具：无 · MAX_BODY：1 MB · Allowed Origins：不限</div>
+              </div>
+              <button class="link-btn" onclick="navigate('auth')">管理</button>
+            </div>
+          </div>
+
+          <div class="card stack">
+            <div class="row"><h2>后台调度器与进行中任务</h2><span class="muted">4 个内置守护线程</span></div>
+            <div class="grid grid-2" style="gap:10px;">
+              <div class="subcard">
+                <div class="row"><strong>GitLab 仓库同步</strong>${pill('空闲', 'success')}</div>
+                <div class="muted" style="margin-top:4px;">每 6 小时 · 上次 48s · 下次 <span class="mono">16:00:00</span></div>
+              </div>
+              <div class="subcard">
+                <div class="row"><strong>Worktree 自动刷新</strong>${pill('运行中', 'primary')}</div>
+                <div class="muted" style="margin-top:4px;">每 30 分钟 · 索引 <span class="mono">acme-crm-manager@master</span></div>
+              </div>
+              <div class="subcard">
+                <div class="row"><strong>按需 Clone 队列</strong>${pill('0 进行中', 'muted')}</div>
+                <div class="muted" style="margin-top:4px;">由 code_locate / code_prepare 触发 · 无失败</div>
+              </div>
+              <div class="subcard">
+                <div class="row"><strong>闲置空间 GC</strong>${pill(state.gcDone ? '已清理' : '2.8G 可清理', state.gcDone ? 'success' : 'warning')}</div>
+                <div class="muted" style="margin-top:4px;">分支 10 天 / Exact 3 天 · <button class="link-btn" onclick="navigate('storage')">去预览 →</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card stack">
+          <div class="row"><h2>最近错误与运行时自愈事件（mcp.log）</h2><button class="link-btn" onclick="navigate('audit')">完整调用审计 →</button></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>时间</th><th>成员</th><th>工具</th><th>环境</th><th>分类</th><th>摘要</th></tr></thead>
+              <tbody>
+                ${incidentRows(true)}<tr><td class="mono muted">11:42:18</td><td class="mono">alice</td><td class="mono">elk_agg</td><td>test</td><td>${pill('自愈 · keyword', 'primary')}</td><td class="muted">text 字段 logger_name 自动改用 .keyword 重试成功</td></tr>
+
+                <tr><td class="mono muted">10:54:40</td><td class="mono">martin</td><td class="mono">elk_search</td><td>prod</td><td>${pill('slow_guard', 'warning')}</td><td class="muted">拦截前导通配符 query=*TimeoutException*</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderStorage() {
+      const visibleWT = state.gcDone
+        ? state.worktrees.filter(w => !(w.type === 'stale' || w.idleDays >= w.gcLimit))
+        : state.worktrees;
+      const totalWT = visibleWT.reduce((s, w) => s + w.codeGB + w.idxGB, 0).toFixed(2);
+      const gcCandidates = visibleWT.filter(w => w.type === 'stale' || (w.idleDays >= w.gcLimit && w.index !== 'building'));
+      const gcFreed = gcCandidates.reduce((s, w) => s + w.codeGB + w.idxGB, 0).toFixed(2);
+
+      return `
+        <div class="row">
+          <div>
+            <h1>磁盘与缓存空间</h1>
+            <div class="muted">拆解 /data/cache/worktrees（源码 vs GitNexus 索引）、/repos 与日志占用，支持安全 GC 预览与清理</div>
+          </div>
+          <div class="flex">
+            <button class="btn" onclick="state.gcPreview=!state.gcPreview;render()">${state.gcPreview ? '关闭 GC 预览' : '预览 GC 闲置清理 (Dry-Run)'}</button>
+            <button class="btn btn-primary" onclick="runGc()">执行安全 GC 清理 (${gcFreed} GB)</button>
+          </div>
+        </div>
+
+        <div class="card stack">
+          <div class="row">
+            <h2>宿主机卷空间分布（总占用 ${state.gcDone ? '15.6' : '18.4'} GB / 可用 25.0 GB）</h2>
+            <span class="mono muted">分支 GC 10 天 · Exact 3 天 · Lease 保护 30 分钟</span>
+          </div>
+          <div class="bar-track" style="height:14px;">
+            <div style="width:56%;background:var(--chart-1);" title="GitNexus 索引"></div>
+            <div style="width:12%;background:var(--chart-2);" title="Worktree 源码"></div>
+            <div style="width:19%;background:var(--chart-3);" title="/repos 仓库"></div>
+            <div style="width:8%;background:var(--chart-4);" title="日志/孤儿"></div>
+            <div style="width:5%;background:var(--chart-5);" title="/opt/gitnexus"></div>
+          </div>
+          <div class="grid grid-5" style="font-size:12px;">
+            <div class="flex"><span style="width:10px;height:10px;border-radius:2px;background:var(--chart-1);"></span>GitNexus 索引 <strong>${state.gcDone ? '9.8' : '11.4'}G</strong></div>
+            <div class="flex"><span style="width:10px;height:10px;border-radius:2px;background:var(--chart-2);"></span>Worktree 源码 <strong>${state.gcDone ? '2.0' : '2.8'}G</strong></div>
+            <div class="flex"><span style="width:10px;height:10px;border-radius:2px;background:var(--chart-3);"></span>/repos 仓库 <strong>3.1G</strong></div>
+            <div class="flex"><span style="width:10px;height:10px;border-radius:2px;background:var(--chart-4);"></span>日志/孤儿文件 <strong>0.8G</strong></div>
+            <div class="flex"><span style="width:10px;height:10px;border-radius:2px;background:var(--chart-5);"></span>/opt/gitnexus <strong>0.3G</strong></div>
+          </div>
+        </div>
+
+        ${state.gcPreview ? `
+          <div class="card row" style="border-color:var(--warning);">
+            <div>
+              <strong style="color:var(--warning);">GC 预览（Dry-Run）：匹配 ${gcCandidates.length} 项，预计释放 ${gcFreed} GB</strong>
+              <div class="muted">自动跳过使用中（Lease 内）与构建中任务；先执行 gitnexus remove 再执行 git worktree remove。</div>
+            </div>
+            <button class="btn btn-primary" onclick="runGc()">确认执行清理</button>
+          </div>
+        ` : ''}
+
+        <div class="card stack">
+          <div class="row"><h2>缓存 Worktree 与索引明细（合计 ${totalWT} GB）</h2><span class="muted">按体积降序</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Worktree / 索引名</th><th>类型</th><th>Commit</th><th>索引状态</th><th>代码 / 索引体积</th><th>闲置 / 阈值</th><th>操作</th></tr></thead>
+              <tbody>
+                ${visibleWT.map(w => {
+                  const willGc = state.gcPreview && (w.type === 'stale' || (w.idleDays >= w.gcLimit && w.index !== 'building'));
+                  const idxP = w.index === 'fresh' ? pill('fresh', 'success')
+                    : w.index === 'building' ? pill('building', 'primary')
+                    : w.index === 'failed' ? pill('failed', 'error') : pill('missing', 'muted');
+                  const typP = w.type === 'branch' ? pill('分支', 'primary')
+                    : w.type === 'exact' ? pill('Exact Commit', 'warning') : pill('残留 .stale', 'error');
+                  return `<tr style="${willGc ? 'background:var(--content);' : ''}">
+                    <td class="mono"><div class="flex"><span>${w.name}</span>${w.leased ? pill('使用中锁', 'primary') : ''}${w.dirty ? pill('脏目录', 'warning') : ''}${willGc ? pill('将删除', 'error') : ''}</div></td>
+                    <td>${typP}</td>
+                    <td class="mono muted">${w.commit}</td>
+                    <td>${idxP}</td>
+                    <td class="mono"><strong>${(w.codeGB + w.idxGB).toFixed(2)} G</strong> <span class="muted">(${w.codeGB}G+${w.idxGB}G)</span></td>
+                    <td class="mono" style="color:${w.idleDays >= w.gcLimit ? 'var(--warning)' : 'var(--muted)'};">${w.idleDays}d / ${w.gcLimit}d</td>
+                    <td style="white-space:nowrap;">
+                      <button class="link-btn" onclick="openLogFile('index/${w.name}.log')">日志</button> ·
+                      ${w.type !== 'stale' ? `<button class="link-btn" onclick="startTask('重建索引','${w.name}')">重建</button> · ` : ''}
+                      <button class="link-btn" style="color:var(--error);" onclick="toast('${w.leased ? '租约保护期内禁止删除' : '已安全删除 ' + w.name}')">删除</button>
+                    </td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDoctor() {
+      const f = state.doctorFixed;
+      return `
+        <div class="row">
+          <div>
+            <h1>系统诊断（elk_doctor）</h1>
+            <div class="muted">对应 scripts/diag.py 的 8 大自检模块，安全修复仅操作缓存与运行时状态</div>
+          </div>
+          <div class="flex">
+            <label class="pill"><input type="checkbox" checked /> 检查 ELK 连通性</label>
+            <label class="pill"><input type="checkbox" /> 含生产环境</label>
+            <button class="btn" onclick="startTask('系统诊断','自检')">重新诊断</button>
+            <button class="btn btn-primary" onclick="state.doctorFixed=true;render();toast('安全修复完成：3 项已标记 FIXED')">${f ? '✔ 已完成安全修复' : '一键安全修复 (fix=true · 3项)'}</button>
+          </div>
+        </div>
+
+        <div class="grid grid-4">
+          <div class="card"><div class="muted">FAIL</div><div class="kpi-val" style="color:var(--success);">0</div></div>
+          <div class="card"><div class="muted">WARN 待处理</div><div class="kpi-val" style="color:var(--warning);">${f ? 1 : 4}</div></div>
+          <div class="card"><div class="muted">FIXED 已修复</div><div class="kpi-val" style="color:var(--primary);">${f ? 3 : 0}</div></div>
+          <div class="card"><div class="muted">诊断总耗时</div><div class="kpi-val">1.84s</div></div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card stack">
+            <div class="row"><h2>1. 配置与凭据解析</h2>${pill('OK · 0.04s', 'success')}</div>
+            <div class="muted">✔ 环境：dev、test、prod(PROD)；默认 test（非生产）<br/>✔ 所有环境地址与凭据均可解析；代码目录 /repos 共 42 个仓库</div>
+          </div>
+          <div class="card stack">
+            <div class="row"><h2>2. 配置分层体检</h2>${pill('WARN 1 · 0.02s', 'warning')}</div>
+            <div class="subcard"><strong style="color:var(--warning);">⚠ 未知变量 ELK_TEST_TIMOUT（是否想写 ELK_TEST_TIMEOUT？）</strong><div class="muted">需人工在 .env 中修正拼写。</div></div>
+          </div>
+          <div class="card stack">
+            <div class="row"><h2>3. ELK 连通性与关键字段</h2>${pill('OK · 0.62s', 'success')}</div>
+            <div class="muted">✔ test：ES 8.11.3（took=42ms），关键字段齐全<br/>✔ dev：状态接口 403 已自动检索回退探测通过<br/>ℹ prod：默认跳过，勾选上方开关可检</div>
+          </div>
+          <div class="card stack">
+            <div class="row"><h2>4. 依赖工具与写权限</h2>${pill('OK · 0.21s', 'success')}</div>
+            <div class="muted">✔ git 2.39.5 · gitnexus 1.6.12 · node v22.19.0（满足 engines）<br/>✔ 缓存目录可写：/data/cache</div>
+          </div>
+          <div class="card stack">
+            <div class="row"><h2>5. 服务 → 代码映射覆盖率</h2>${pill('88% · 37/42', 'success')}</div>
+            <div class="bar-track" style="height:10px;"><div style="width:88%;background:var(--success);"></div></div>
+            <div class="muted">未映射：<span class="mono">algo-ocr-worker, legacy-sms-push, data-export-job</span> · <button class="link-btn" onclick="toast('已复制 ELK_CODE_SERVICE_MAP 建议模板')">复制配置模板</button></div>
+          </div>
+          <div class="card stack">
+            <div class="row"><h2>6. 缓存 Worktree 与索引健康</h2>${f ? pill('FIXED 3', 'primary') : pill('可自动修复 3 项', 'warning')}</div>
+            <div class="muted">
+              ${f ? '✔ [FIXED] 删除残留 .stale 目录（0.93G）<br/>✔ [FIXED] 还原脏 worktree legacy-gateway@beta<br/>✔ [FIXED] 清理 4 个孤儿文件并注销 1 条悬空索引'
+                  : '⚠ 残留目录 user-center@beta.stale-17329012（0.93G）<br/>⚠ 脏只读 worktree legacy-gateway@beta（2 处修改）<br/>⚠ 4 个孤儿运行时文件 + 1 条 GitNexus 注册表悬空项'}
+            </div>
+          </div>
+          <div class="card stack">
+            <div class="row"><h2>7. MCP 进程与代码版本</h2>${pill('OK · 0.03s', 'success')}</div>
+            <div class="muted">✔ 运行中进程 1 个（pid 14），均加载最新 scripts/*.py</div>
+          </div>
+          <div class="card stack">
+            <div class="row"><h2>8. 近 7 天日志错误摘要</h2>${pill('OK · 0.05s', 'success')}</div>
+            <div class="muted">✔ mcp.log：6,412 次调用，失败 142 次（主要为 slow_guard / prod_guard），内部代码缺陷 0 次</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAuth() {
+      return `
+        <div class="row">
+          <div>
+            <h1>认证与权限管理</h1>
+            <div class="muted">成员 Token 完整增删改查（热重载）、ELK 环境凭据状态与 GitLab 同步认证探测</div>
+          </div>
+          <div class="tabs">
+            <button class="tab-btn ${state.authTab === 'tokens' ? 'active' : ''}" onclick="setTab('authTab','tokens')">MCP 成员 Token (CRUD)</button>
+            <button class="tab-btn ${state.authTab === 'elk' ? 'active' : ''}" onclick="setTab('authTab','elk')">ELK 环境凭据</button>
+            <button class="tab-btn ${state.authTab === 'gitlab' ? 'active' : ''}" onclick="setTab('authTab','gitlab')">GitLab 认证探测</button>
+          </div>
+        </div>
+
+        ${state.authTab === 'tokens' ? `
+          <div class="card row">
+            <div>
+              <strong>存储模式：<span class="mono">/data/tokens.json（可写·热重载）</span> + <span class="mono">ELK_HTTP_TOKENS（环境变量·只读合并）</span></strong>
+              <div class="muted">仅持久化 SHA-256；修改、轮换、删除后自动按 mtime 生效，无需重启容器（禁止移除最后一个有效管理员）。</div>
+            </div>
+            <button class="btn btn-primary" onclick="openTokenModal()">+ 新增成员 Token</button>
+          </div>
+
+          ${state.generatedToken ? `
+            <div class="card stack" style="border-color:var(--success);">
+              <div class="row">
+                <strong style="color:var(--success);">✔ 成员「${state.generatedToken.name}」的新 Token（明文仅展示这一次，请私密发给对方）</strong>
+                <button class="link-btn" onclick="state.generatedToken=null;render()">关闭</button>
+              </div>
+              <div class="code-block">ELK_MCP_TOKEN=${state.generatedToken.plain}</div>
+              <div class="muted">Claude Code 接入命令：</div>
+              <div class="code-block">claude mcp add --transport http -s user elk https://elk-mcp.example.com/mcp --header 'Authorization: Bearer \${ELK_MCP_TOKEN}'</div>
+            </div>
+          ` : ''}
+
+          <div class="card table-wrap">
+            <table>
+              <thead><tr><th>成员名</th><th>来源</th><th>SHA-256 指纹</th><th>查生产 (prod)</th><th>管理员 (admin)</th><th>查源码 (code)</th><th>状态</th><th>近 7 天调用</th><th>操作</th></tr></thead>
+              <tbody>
+                ${state.tokens.map((t, i) => `
+                  <tr>
+                    <td class="mono"><strong>${t.name}</strong></td>
+                    <td>${t.source === 'file' ? pill('tokens.json', 'primary') : pill('ENV 只读', 'muted')}</td>
+                    <td class="mono muted">${t.sha}…</td>
+                    <td><input type="checkbox" ${t.prod ? 'checked' : ''} ${t.source !== 'file' ? 'disabled' : ''} onchange="togglePerm(${i},'prod')" /></td>
+                    <td><input type="checkbox" ${t.admin ? 'checked' : ''} ${t.source !== 'file' ? 'disabled' : ''} onchange="togglePerm(${i},'admin')" /></td>
+                    <td><input type="checkbox" ${t.code ? 'checked' : ''} ${t.source !== 'file' ? 'disabled' : ''} onchange="togglePerm(${i},'code')" /></td>
+                    <td>${t.disabled ? pill('已停用', 'error') : pill('启用', 'success')}</td>
+                    <td class="mono muted">${t.calls7d} 次 · ${t.lastSeen}</td>
+                    <td style="white-space:nowrap;">
+                      ${t.source === 'file' ? `
+                        <button class="link-btn" onclick="rotateToken(${i})">轮换</button> ·
+                        <button class="link-btn" style="color:var(--warning);" onclick="togglePerm(${i},'disabled')">${t.disabled ? '恢复' : '停用'}</button> ·
+                        <button class="link-btn" style="color:var(--error);" onclick="deleteToken(${i})">删除</button>
+                      ` : '<span class="muted">环境变量管理</span>'}
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : ''}
+
+        ${state.authTab === 'elk' ? `
+          <div class="grid grid-3">
+            ${[
+              { name: 'dev', tier: 'dev', prod: false, mode: 'ES', url: 'http://es-dev.internal:9200', index: 'app-dev-*', related: 'algo(dev-algo-*)', auth: 'basic · env:ELK_DEV_PASSWORD', mask: false, branch: 'dev (级别预设)' },
+              { name: 'test (默认)', tier: 'test', prod: false, mode: 'Kibana', url: 'https://kibana-test.example.com', index: 'beta-software-*', related: 'algo(beta-algo-*)', auth: 'basic · env:ELK_TEST_PASSWORD', mask: false, branch: 'beta (级别预设)' },
+              { name: 'prod', tier: 'prod', prod: true, mode: 'Kibana', url: 'https://kibana.example.com', index: 'prod-software-*', related: 'algo(prod-algo-*)', auth: 'apikey · env:ELK_PROD_API_KEY', mask: true, branch: 'master,main (级别预设)' },
+            ].map(e => `
+              <div class="card stack">
+                <div class="row"><strong class="mono">${e.name}</strong>${e.prod ? pill('PROD 保护', 'error') : pill(e.tier, 'primary')}</div>
+                <div class="muted">模式：${e.mode} · 脱敏：${e.mask ? '开启' : '关闭'}<br/>URL：<span class="mono">${e.url}</span><br/>默认索引：<span class="mono">${e.index}</span><br/>关联索引：<span class="mono">${e.related}</span><br/>凭据：<span class="mono">${e.auth}</span><br/>代码分支：${e.branch}</div>
+                <div class="flex">
+                  <button class="btn" onclick="toast('elk_ping ${e.name}：连通正常 (took=38ms)')">Ping 测试</button>
+                  <button class="btn" onclick="toast('已展开 ${e.name} 配置分层来源')">分层来源</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${state.authTab === 'gitlab' ? `
+          <div class="card stack">
+            <div class="row">
+              <div>
+                <h2>GitLab 仓库同步认证</h2>
+                <div class="muted">URL：<span class="mono">https://gitlab.example.com</span> · 同步组：<span class="mono">backend, platform/services</span> · 排除：<span class="mono">sandbox/*, */docs</span></div>
+              </div>
+              <button class="btn btn-primary" onclick="state.gitlabChecked=true;render();toast('已完成 API + SSH/HTTPS 实测')">实测认证与拉取协议 (--check)</button>
+            </div>
+            <div class="grid grid-3">
+              <div class="subcard"><div class="muted">API 认证</div><strong>访问令牌 (ELK_GITLAB_TOKEN)</strong></div>
+              <div class="subcard"><div class="muted">拉取协议策略</div><strong>auto（SSH 优先，回退 HTTPS）</strong></div>
+              <div class="subcard"><div class="muted">源码可见范围</div><strong style="color:var(--warning);">全部 code=true 成员共享</strong></div>
+            </div>
+            ${state.gitlabChecked ? `<div class="code-block">GitLab: https://gitlab.example.com
+✔ API：以 elk-bot 登录（访问令牌）
+用项目 backend/order-platform 测试拉取：
+  ✘ SSH：Connection timed out (22 端口被拦截)
+  ✔ HTTPS
+→ 同步时将使用 HTTPS 拉取代码</div>` : ''}
+          </div>
+        ` : ''}
+      `;
+    }
+
+    function renderElk() {
+      const isProd = state.elkEnv === 'prod';
+      return `
+        <div class="row">
+          <div>
+            <h1>ELK 业务日志分析工作台</h1>
+            <div class="muted">可视化调用 8 个 elk_* 工具，完整继承生产护栏、脱敏与跨关联索引追踪</div>
+          </div>
+          <div class="tabs">
+            <button class="tab-btn ${state.elkTab === 'search' ? 'active' : ''}" onclick="setTab('elkTab','search')">明细检索</button>
+            <button class="tab-btn ${state.elkTab === 'trace' ? 'active' : ''}" onclick="setTab('elkTab','trace')">全链路追踪</button>
+            <button class="tab-btn ${state.elkTab === 'agg' ? 'active' : ''}" onclick="setTab('elkTab','agg')">聚合趋势</button>
+            <button class="tab-btn ${state.elkTab === 'indices' ? 'active' : ''}" onclick="setTab('elkTab','indices')">索引与字段</button>
+            <button class="tab-btn ${state.elkTab === 'dsl' ? 'active' : ''}" onclick="setTab('elkTab','dsl')">只读 DSL</button>
+          </div>
+        </div>
+
+        <div class="card stack" style="${isProd ? 'border-color:var(--error);' : ''}">
+          ${isProd ? `
+            <div class="row" style="padding-bottom:8px;border-bottom:1px solid var(--border);">
+              <strong style="color:var(--error);">⚠ 生产环境（prod）：只读、自动脱敏、慢查询护栏已开启</strong>
+              <label><input type="checkbox" ${state.prodConfirmed ? 'checked' : ''} onchange="state.prodConfirmed=this.checked;render()" /> 确认查询生产 (confirm_production=true)</label>
+            </div>
+          ` : ''}
+          <div class="flex">
+            <select onchange="state.elkEnv=this.value;state.prodConfirmed=false;render()">
+              <option value="test" ${state.elkEnv === 'test' ? 'selected' : ''}>env: test (默认)</option>
+              <option value="dev" ${state.elkEnv === 'dev' ? 'selected' : ''}>env: dev</option>
+              <option value="prod" ${state.elkEnv === 'prod' ? 'selected' : ''}>env: prod (生产)</option>
+            </select>
+            <select><option>索引：默认 + 关联 auto</option><option>合并关联 merge</option><option>algo (beta-algo-*)</option><option>仅默认 off</option></select>
+            <select><option>近 15 分钟 (15m)</option><option>近 1 小时 (1h)</option><option>近 24 小时 (1d)</option><option>近 7 天 (7d)</option></select>
+            <input value="ERROR,WARN" style="width:120px;" class="mono" />
+            <input value="order-gateway*" style="width:160px;" class="mono" />
+            <input value="NullPointerException AND syncToClinic" style="flex:1;min-width:200px;" class="mono" />
+            <button class="btn btn-primary" onclick="toast(${isProd && !state.prodConfirmed ? "'请先勾选「确认查询生产」'" : "'查询完成：total=128，took=64ms'"})">执行查询</button>
+          </div>
+        </div>
+
+        ${state.elkTab === 'search' ? `
+          <div class="card row" style="border-color:var(--warning);padding:10px 14px;">
+            <span>⚡ <strong>关联索引命中：</strong><span class="mono">algo (beta-algo-*)</span> 同期命中 <strong>14 条</strong></span>
+            <div class="flex">
+              <button class="link-btn" onclick="toast('已切换查看 algo')">仅看 algo</button>
+              <button class="link-btn" onclick="toast('已按时间轴合并展示 (related=merge)')">合并展示</button>
+            </div>
+          </div>
+          <div class="card stack">
+            <div class="row mono muted"><span># env=${state.elkEnv} index=beta-software-* total=128 shown=3 took=64ms</span><span>脱敏：手机号/身份证</span></div>
+            ${[
+              { ts: '11:41:02.184', lv: 'ERROR', host: 'order-gateway-hw-6f8b9c7d9-x9k2p', trace: 'tr-98f1a2c04e12', msg: 'NullPointerException: Cannot invoke "OrderDTO.getClinicId()" — detectId=DET2026120100891, phone=138****9021', hasStack: true },
+              { ts: '11:41:02.419', lv: 'WARN', host: 'order-gateway-hw-6f8b9c7d9-x9k2p', trace: 'tr-98f1a2c04e12', msg: '重试同步诊所订单失败 (attempt 2/3), orderId=ORD9081234', hasStack: false },
+              { ts: '11:41:05.002', lv: 'ERROR', host: 'order-gateway-hw-6f8b9c7d9-x9k2p', trace: 'tr-98f1a2c04e12', msg: 'BizException: 诊所关联订单缺失 detectId=DET2026120100891', hasStack: true },
+            ].map(r => `
+              <div class="subcard stack" style="gap:6px;">
+                <div class="row">
+                  <div class="flex mono"><span class="muted">${r.ts}</span>${pill(r.lv, r.lv === 'ERROR' ? 'error' : 'warning')}<span class="muted">[${r.host}]</span><button class="link-btn mono" onclick="setTab('elkTab','trace')">[${r.trace}]</button></div>
+                  <div class="flex"><button class="link-btn" onclick="setTab('elkTab','trace')">全链路</button>${r.hasStack ? `<button class="link-btn" onclick="jumpToLocate()">定位源码 →</button>` : ''}</div>
+                </div>
+                <div class="mono" style="word-break:break-all;">${r.msg}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${state.elkTab === 'trace' && state.traceId === tracedLog.traceId && state.elkEnv === tracedLog.env ? `
+          <div class="card stack">
+            <div class="row"><h2 class="mono">全链路追踪：${state.traceId}</h2><span class="muted">主索引 18 条 + 跨关联索引追踪 6 条</span></div>
+            <div class="code-block">11:41:01.902 INFO  [api-gateway-77c1b-m1k2]   POST /api/v2/order/callback detectId=DET2026120100891
+11:41:02.184 ERROR [order-gateway-hw-6f8b9]   NullPointerException: Cannot invoke "OrderDTO.getClinicId()"
+<button class="btn" onclick="jumpToLocate()">定位异常堆栈源码 →</button>
+11:41:05.002 ERROR [order-gateway-hw-6f8b9]   BizException: 诊所关联订单缺失 detectId=DET2026120100891
+
+# —— 关联索引（自动提取 detectId=DET2026120100891，窗口 -1m ~ +30m）——
+# algo(beta-algo-*) 共 6 条：
+11:41:01.210 INFO  [algo-detect-gpu-02]       start inference detectId=DET2026120100891 model=v4.2
+11:41:01.840 ERROR [algo-detect-gpu-02]       callback payload missing clinic_id for detectId=DET2026120100891</div>
+          </div>
+        ` : ''}
+
+        ${state.elkTab === 'agg' ? `
+          <div class="grid grid-2">
+            <div class="card stack">
+              <h2>按 host.name.keyword 统计 ERROR Top5</h2>
+              ${[['order-gateway-hw-6f8b9c7d9-x9k2p',92,100],['acme-crm-manager-5d12a-k09a',34,37],['pay-core-8b2f1-p3x1',18,20],['clinic-sync-worker-0',9,10],['api-gateway-77c1b-m1k2',4,5]].map(([n,c,p])=>`
+                <div><div class="row mono"><span>${n}</span><strong>${c}</strong></div><div class="bar-track" style="height:8px;margin-top:4px;"><div style="width:${p}%;background:var(--chart-1);"></div></div></div>
+              `).join('')}
+            </div>
+            <div class="card stack">
+              <h2>每 5 分钟错误趋势（interval=5m）</h2>
+              <div style="display:flex;align-items:flex-end;gap:8px;height:170px;padding-top:16px;">
+                ${[12,18,15,22,85,110,64,31,24,19,14,10].map((v,i)=>`
+                  <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;">
+                    <div style="width:100%;height:${Math.round(v*1.15)}px;border-radius:4px 4px 0 0;background:${v>60?'var(--error)':'var(--chart-2)'};"></div>
+                    <span class="mono muted" style="font-size:11px;">${i%3===0?'11:'+String(i*5).padStart(2,'0'):''}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        ` : ''}
+
+        ${state.elkTab === 'indices' ? `
+          <div class="grid grid-2">
+            <div class="card stack">
+              <h2>索引清单（elk_indices）</h2>
+              <table><thead><tr><th>索引名</th><th>文档数</th><th>大小</th><th>健康</th></tr></thead>
+              <tbody class="mono">
+                <tr><td>beta-software-2026.12.01</td><td>4,812,900</td><td>2.4gb</td><td>${pill('green','success')}</td></tr>
+                <tr><td>beta-algo-2026.12.01</td><td>912,410</td><td>640mb</td><td>${pill('green','success')}</td></tr>
+                <tr><td>beta-software-2026.11.30</td><td>8,120,331</td><td>4.1gb</td><td>${pill('yellow','warning')}</td></tr>
+              </tbody></table>
+            </div>
+            <div class="card stack">
+              <h2>字段类型探测（elk_fields）</h2>
+              <div class="code-block">@timestamp                  date
+host.name                   text
+host.name.keyword           keyword
+level                       keyword
+logger_name.keyword         keyword
+message                     text
+stack_trace                 text
+time.keyword                keyword
+traceId                     keyword</div>
+            </div>
+          </div>
+        ` : ''}
+
+        ${state.elkTab === 'dsl' ? `
+          <div class="card stack">
+            <div class="row"><h2>自定义只读 Query DSL（_search / _count + dsl_guard）</h2><button class="btn btn-primary" onclick="toast('通过 dsl_guard 校验并执行 _search (took=41ms)')">执行 DSL</button></div>
+            <textarea rows="7" class="mono">{
+  "size": 20,
+  "query": {
+    "bool": {
+      "must": [{ "match_phrase": { "message": "syncToClinic" } }],
+      "filter": [{ "term": { "level": "ERROR" } }]
+    }
+  }
+}</textarea>
+            <div class="muted">生产环境自动注入近 15 分钟时间范围、限制 size 与 timeout；复杂聚合需显式开启 allow_slow。</div>
+          </div>
+        ` : ''}
+      `;
+    }
+
+    function renderCode() {
+      const m = state.serviceTestInput.match(/^(.+?)-([a-z0-9]{6,10})-([a-z0-9]{5})$/);
+      const dep = m ? m[1] : state.serviceTestInput;
+      const rs = m ? `${m[1]}-${m[2]}` : '(非 Deployment Pod)';
+      const hit = dep.includes('order') ? 'order-platform / order-gateway' : dep.includes('crm') ? 'acme-crm-manager / .' : '未命中（需配 ELK_CODE_SERVICE_MAP）';
+
+      return `
+        <div class="row">
+          <div>
+            <h1>代码映射、仓库同步与堆栈定位</h1>
+            <div class="muted">可视化操作 code_repos、code_services、code_locate 与 code_prepare</div>
+          </div>
+          <div class="tabs">
+            <button class="tab-btn ${state.codeTab === 'repos' ? 'active' : ''}" onclick="setTab('codeTab','repos')">仓库同步 (code_repos)</button>
+            <button class="tab-btn ${state.codeTab === 'services' ? 'active' : ''}" onclick="setTab('codeTab','services')">服务映射 (code_services)</button>
+            <button class="tab-btn ${state.codeTab === 'locate' ? 'active' : ''}" onclick="setTab('codeTab','locate')">堆栈定位 (code_locate)</button>
+          </div>
+        </div>
+
+        ${state.codeTab === 'repos' ? `
+          <div class="grid grid-2">
+            <div class="card stack">
+              <div class="row"><h2>托管同步仓库（42 个 · blob:none）</h2><button class="btn btn-primary" onclick="startTask('仓库同步','GitLab')">立即同步</button></div>
+              <table><thead><tr><th>目录名</th><th>GitLab 路径</th><th>类型</th><th>索引状态</th></tr></thead>
+              <tbody class="mono">
+                <tr><td>order-platform</td><td>backend/order-platform</td><td>${pill('自动托管','primary')}</td><td>${pill('beta/master 就绪','success')}</td></tr>
+                <tr><td>acme-crm-manager</td><td>backend/acme-crm-manager</td><td>${pill('自动托管','primary')}</td><td>${pill('master 构建中','warning')}</td></tr>
+                <tr><td>pay-core</td><td>platform/pay-core</td><td>${pill('自动托管','primary')}</td><td>${pill('master 就绪','success')}</td></tr>
+                <tr><td>old-billing</td><td>legacy/old-billing</td><td>${pill('stale 无权限','error')}</td><td>${pill('未建索引','muted')}</td></tr>
+              </tbody></table>
+            </div>
+            <div class="card stack">
+              <h2>管理员手动 Clone（临时 Token）</h2>
+              <div class="muted">Token 仅通过子进程环境变量传递，不写入 remote URL、配置文件或日志。</div>
+              <input placeholder="https://gitlab.example.com/group/repo.git" class="mono" />
+              <input type="password" placeholder="临时 GitLab access_token (read_repository)" class="mono" />
+              <div class="flex">
+                <input placeholder="分支 (如 beta)" class="mono" style="flex:1;" />
+                <input placeholder="本地仓库名 (可选)" class="mono" style="flex:1;" />
+              </div>
+              <button class="btn btn-primary" onclick="toast('已安全发起手动 clone 并准备索引')">Clone 并准备 Worktree 索引</button>
+            </div>
+          </div>
+        ` : ''}
+
+        ${state.codeTab === 'services' ? `
+          <div class="card stack">
+            <h2>Pod / 服务名实时解析测试器</h2>
+            <div class="flex">
+              <input value="${state.serviceTestInput}" oninput="state.serviceTestInput=this.value;render()" class="mono" style="flex:1;min-width:260px;" />
+              <span class="pill">Deployment: <strong class="mono">${dep}</strong></span>
+              <span class="pill">ReplicaSet: <strong class="mono">${rs}</strong></span>
+              ${pill('命中: ' + hit, 'success')}
+            </div>
+            <div class="muted">匹配顺序：手动 ELK_CODE_SERVICE_MAP → 应用名精确匹配 → 模块目录名匹配 → 前缀变体部署 → 多段后缀匹配。</div>
+          </div>
+        ` : ''}
+
+        ${state.codeTab === 'locate' ? `
+          <div class="grid grid-2">
+            <div class="card stack">
+              <div class="row"><h2>输入异常堆栈（code_locate）</h2>
+                <div class="flex">
+                  <select><option>env: test (beta)</option><option>env: prod (master)</option></select>
+                  <select><option>按部署时间对齐</option><option>分支 HEAD</option></select>
+                </div>
+              </div>
+              ${state.locateContext ? `<div class="subcard mono">环境 ${state.locateContext.env} · 主机 ${state.locateContext.host || '未提供'} · 仓库 ${state.locateContext.repo || '按堆栈解析'}</div>` : ''}
+              <textarea id="locate-stack" rows="8" class="mono" placeholder="从业务日志带入或粘贴堆栈"></textarea>
+              <div class="flex">
+                <button class="btn btn-primary" onclick="runDemoLocate()">定位源码片段</button>
+                <button class="btn" onclick="startTask('重建索引','order-platform@beta')">准备 Worktree + 索引</button>
+              </div>
+            </div>
+            <div class="card stack">
+              ${state.locateInput === tracedLog.stack ? `<div class="row"><h2>定位结果（根因优先）</h2>${pill('repo: order-platform@beta', 'success')}</div>
+              <div class="subcard mono muted">对齐：ReplicaSet 首条日志 11-30 19:20 → commit <strong style="color:var(--fg);">f3c901b220</strong>（HEAD 新 2 提交）<br/>GitNexus：<strong style="color:var(--success);">fresh（可直接 query/context/impact）</strong></div>
+              <div class="code-block">## Caused by: BizException: 诊所关联订单缺失  ← 根因
+  order-gateway/src/main/java/com/ehome/order/repo/OrderAssembler.java:63
+      61 |     OrderDTO order = orderDao.findByDetectId(detectId);
+      62 |     if (order == null || order.getClinicId() == null) {
+   >  63 |         throw new BizException("诊所关联订单缺失 detectId=" + detectId);
+      64 |     }
+      65 |     return order;</div>` : '等待可定位的业务日志堆栈'}
+            </div>
+          </div>
+        ` : ''}
+      `;
+    }
+
+    function renderAudit() {
+      const logs = {
+        'sync.log': `[2026-12-01 10:00:12] 以 elk-bot 登录，开始同步 42 个项目 → /repos
+[2026-12-01 10:00:48] + clone backend/clinic-ai-bridge → clinic-ai-bridge
+[2026-12-01 10:01:00] 仓库同步完成：新增 1，更新 41，失败 0，耗时 48s
+[2026-12-01 10:01:01] 已有分支 worktree 刷新：更新索引 2，已是最新 14，失败 0`,
+        'gc.log': `2026-11-30 09:14:22 已删除 billing-old@beta 闲置 11.4 天，释放约 1.2G（gitnexus remove=ok, worktree remove=ok）
+2026-11-28 08:40:05 已删除 order-platform@3c91ab012f 闲置 3.2 天，释放约 1.9G（gitnexus remove=ok, worktree remove=ok）`,
+        'gitnexus-mcp.log': `[2026-11-25 07:10:02] gitnexus MCP server listening on http://127.0.0.1:8767/mcp
+[2026-12-01 11:39:11] POST /mcp tools/call context repo=order-platform@beta 84ms ok`,
+        'index/acme-crm-manager@master.log': `[gitnexus] analyzing /data/cache/worktrees/acme-crm-manager@master
+[gitnexus] parsed 1,420 files (java: 1,380, xml: 40)
+[gitnexus] building call graph & communities... 78%`
+      };
+      return `
+        <div class="row">
+          <div>
+            <h1>MCP 调用审计与运维日志</h1>
+            <div class="muted">分析 mcp.log 结构化调用与成员审计（含 /gitnexus/mcp），以及服务端 4 类运维日志</div>
+          </div>
+          <div class="tabs">
+            <button class="tab-btn ${state.auditTab === 'calls' ? 'active' : ''}" onclick="setTab('auditTab','calls')">MCP 调用审计 (mcp.log)</button>
+            <button class="tab-btn ${state.auditTab === 'files' ? 'active' : ''}" onclick="setTab('auditTab','files')">运维日志查看器</button>
+          </div>
+        </div>
+
+        ${state.auditTab === 'calls' ? `
+          ${incidentList()}<div class="grid grid-3">
+            <div class="card stack">
+              <h2>工具调用 Top6（近 7 天）</h2>
+              ${[['elk_search',2410,100],['elk_trace',1280,53],['elk_agg',940,39],['code_locate',610,25],['code_prepare',420,17],['gitnexus:context',390,16]].map(([t,n,p])=>`
+                <div><div class="row mono"><span>${t}</span><strong>${n}</strong></div><div class="bar-track" style="height:8px;margin-top:4px;"><div style="width:${p}%;background:var(--chart-1);"></div></div></div>
+              `).join('')}
+            </div>
+            <div class="card stack">
+              <h2>失败错误分类（diag.CATEGORIES）</h2>
+              ${[['slow_guard (预期护栏)',58,'chart-3'],['prod_guard (无权/未确认)',34,'chart-4'],['unmapped_service',26,'chart-2'],['timeout (查询超时)',16,'warning'],['gitnexus (索引失败)',8,'error']].map(([c,n,col])=>`
+                <div class="row" style="padding:4px 0;border-bottom:1px solid var(--border);"><span>${c}</span><strong class="mono" style="color:var(--${col});">${n} 次</strong></div>
+              `).join('')}
+            </div>
+            <div class="card stack">
+              <h2>按成员调用与生产审计</h2>
+              ${[['martin',412,38],['alice',268,19],['bob',145,0],['qa-bot',89,0]].map(([u,all,prod])=>`
+                <div class="row mono" style="padding:6px 0;border-bottom:1px solid var(--border);"><strong>${u}</strong><span class="muted">共 ${all} 次 · 生产 <strong style="color:${prod?'var(--error)':'var(--muted)'};">${prod}</strong></span></div>
+              `).join('')}
+            </div>
+          </div>
+        ` : `
+          <div class="card stack">
+            <div class="row">
+              <div class="flex">
+                ${Object.keys(logs).map(k => `<button class="btn mono" style="${state.selectedLogFile === k ? 'border-color:var(--primary);font-weight:700;' : ''}" onclick="state.selectedLogFile='${k}';render()">${k}</button>`).join('')}
+              </div>
+              <button class="btn" onclick="toast('已刷新尾行日志')">刷新尾行</button>
+            </div>
+            <div class="code-block">${logs[state.selectedLogFile] || logs['sync.log']}</div>
+          </div>
+        `}
+      `;
+    }
+
+    const tracedLog = {traceId:'tr-98f1a2c04e12', env:'test', host:'order-gateway-hw-6f8b9c7d9-x9k2p', stack:`java.lang.NullPointerException: Cannot invoke "OrderDTO.getClinicId()" because "order" is null
+\tat com.ehome.order.service.OrderSyncService.syncToClinic(OrderSyncService.java:184)
+\tat com.ehome.order.controller.OrderCallbackController.onPaid(OrderCallbackController.java:92)
+Caused by: com.ehome.common.BizException: 诊所关联订单缺失 detectId=DET2026120100891
+\tat com.ehome.order.repo.OrderAssembler.fillClinic(OrderAssembler.java:63)`};
+    const incidents = [
+      {ts:'2026-12-01T11:41:06', user:'alice', tool:'elk_trace', env:'test', ok:false, cat:'timeout', err:'追踪超时', ref_trace_id:'tr-98f1a2c04e12'},
+      {ts:'2026-12-01T11:36:12', user:'alice', tool:'code_locate', env:'test', ok:false, cat:'timeout', err:'定位超时', ref_host:'order-gateway-hw-6f8b9c7d9-x9k2p', ref_repo:'order-platform'},
+      {ts:'2026-12-01T11:31:05', user:'bob', tool:'elk_search', env:'prod', ok:false, cat:'prod_guard', err:'生产权限被拒绝'}
+    ];
+    let incidentFilter = null;
+    let reviewingCalls = false;
+    function inspectCall(i) {
+      incidentFilter = incidents[i];
+      returnToCalls();
+    }
+    function returnToCalls() {
+      reviewingCalls = true;
+      state.auditTab = 'calls';
+      navigate('audit');
+    }
+    function incidentRows(overview) {
+      return incidents.map((e,i) => {
+        if (!overview && incidentFilter && (e.env !== incidentFilter.env || e.tool !== incidentFilter.tool || e.ts.slice(0,16) !== incidentFilter.ts.slice(0,16))) return '';
+        const actions = overview ? `<button class="link-btn" onclick="inspectCall(${i})">查看失败调用 →</button>` :
+          (e.ref_trace_id ? `<button class="link-btn" onclick="traceCall(${i})">追踪业务日志</button>` : '') +
+          ((e.ref_host || e.ref_repo) ? ` <button class="link-btn" onclick="locateCall(${i})">定位源码</button>` : '') || '无关联上下文';
+        return `<tr><td>${e.ts.slice(11)}</td><td>${e.user}</td><td>${e.tool}</td><td>${e.env}</td><td>${e.err}</td><td>${actions}</td></tr>`;
+      }).join('');
+    }
+    function incidentList() {
+      const f = incidentFilter;
+      return `<section class="card stack"><h2>失败调用明细</h2><div>${f ? f.ts.slice(0,16)+' 分钟内 · '+f.env+' · '+f.tool : '全部示例调用'} <button class="link-btn" onclick="incidentFilter=null;render()">清除筛选</button></div><table><thead><tr><th>时间</th><th>成员</th><th>工具</th><th>环境</th><th>原因</th><th>关联操作</th></tr></thead><tbody>${incidentRows(false)}</tbody></table></section>`;
+    }
+    function traceCall(i) {
+      reviewingCalls = true;
+      state.elkEnv = incidents[i].env;
+      state.traceId = incidents[i].ref_trace_id;
+      state.elkTab = 'trace';
+      navigate('elk');
+    }
+    function locateCall(i) {
+      reviewingCalls = true;
+      const e = incidents[i];
+      state.locateContext = {env:e.env, host:e.ref_host, repo:e.ref_repo};
+      state.locateInput = '';
+      state.codeTab = 'locate';
+      navigate('code');
+    }
+
+    const taskKey = 'elk-console-demo-tasks-v1';
+    let tasks = [];
+    try { tasks = JSON.parse(localStorage.getItem(taskKey) || '[]'); } catch {}
+    function taskStatus(t) {
+      const age = Date.now() - t.started;
+      if (age < 1500) return '排队';
+      if (age < 5000) return '运行中';
+      return t.failed ? '失败' : '成功';
+    }
+    function startTask(kind,target) {
+      let task = tasks.find(t => t.kind === kind && t.target === target && ['排队','运行中'].includes(taskStatus(t)));
+      if (!task) {
+        const started = Date.now();
+        task = {id:'T-'+started, started, kind, target, failed:target === 'legacy-gateway@beta' && !tasks.some(t => t.target === target)};
+        tasks.unshift(task);
+        try { localStorage.setItem(taskKey,JSON.stringify(tasks)); } catch { toast('本地存储不可用，任务仅在当前页面保留'); }
+      }
+      drawTasks();
+      document.getElementById('task-panel').scrollIntoView({block:'center'});
+    }
+    let taskSignature = '';
+    function drawTasks() {
+      const panel = document.getElementById('task-panel');
+      if (!panel) return;
+      const signature = tasks.map(t => t.id+taskStatus(t)).join();
+      if (panel.childElementCount && signature === taskSignature) return;
+      taskSignature = signature;
+      const opened = new Set(Array.from(panel.querySelectorAll('details[open]'), d => d.dataset.id));
+      panel.replaceChildren();
+      const title = document.createElement('h2');
+      title.textContent = '后台任务（离线模拟）';
+      panel.append(title);
+      if (!tasks.length) panel.append('暂无任务');
+      for (const t of tasks) {
+        const status = taskStatus(t);
+        const detail = document.createElement('details');
+        detail.dataset.id = t.id;
+        detail.open = opened.has(t.id);
+        const summary = document.createElement('summary');
+        summary.textContent = [t.id,t.kind,t.target,status].join(' · ');
+        detail.append(summary);
+        const log = document.createElement('pre');
+        log.textContent = new Date(t.started).toLocaleTimeString()+' 已提交 '+t.target+'\n'+({排队:'等待工作线程',运行中:'正在处理目标',成功:'处理完成',失败:'索引进程超时，任务已停止'})[status];
+        detail.append(log);
+        if (status === '失败') {
+          const retry = document.createElement('button');
+          retry.className = 'btn';
+          retry.textContent = '重试任务';
+          retry.onclick = () => startTask(t.kind,t.target);
+          detail.append(retry);
+        }
+        panel.append(detail);
+      }
+    }
+    setInterval(drawTasks,400);
+    function navigate(page) {
+      state.page = page;
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+      render();
+    }
+    function setTab(k, v) { state[k] = v; render(); }
+    function openLogFile(f) {
+      state.auditTab = 'files';
+      state.selectedLogFile = f.startsWith('index/') ? 'index/acme-crm-manager@master.log' : f;
+      navigate('audit');
+    }
+    function runGc() {
+      state.gcDone = true; state.gcPreview = false; render();
+      toast('安全 GC 完成：已释放 2.8 GB 空间');
+    }
+    function openTokenModal() { document.getElementById('token-modal').style.display = 'flex'; }
+    function closeTokenModal() { document.getElementById('token-modal').style.display = 'none'; }
+    function createMemberToken() {
+      const name = (document.getElementById('new-member-name').value || '').trim();
+      if (!name) return toast('请输入成员名');
+      if (state.tokens.some(t => t.name === name)) return toast('成员名已存在');
+      const rand = (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)).slice(0, 28);
+      state.tokens.unshift({
+        name, source: 'file', sha: rand.slice(0, 8),
+        prod: document.getElementById('new-member-prod').checked,
+        admin: document.getElementById('new-member-admin').checked,
+        code: document.getElementById('new-member-code').checked,
+        disabled: false, calls7d: 0, lastSeen: '刚刚'
+      });
+      state.generatedToken = { name, plain: 'elk_' + rand };
+      document.getElementById('new-member-name').value = '';
+      closeTokenModal();
+      render();
+      toast('已新增成员 ' + name + ' 并热写入 tokens.json');
+    }
+    function togglePerm(i, key) {
+      const t = state.tokens[i];
+      if ((key === 'admin' && t.admin) || (key === 'disabled' && !t.disabled)) {
+        const activeAdmins = state.tokens.filter(x => x.admin && !x.disabled);
+        if (activeAdmins.length === 1 && activeAdmins[0] === t) {
+          render();
+          return toast('操作拒绝：不能取消或停用最后一个有效管理员');
+        }
+      }
+      t[key] = !t[key];
+      render();
+      toast('已更新 ' + t.name + ' 的 ' + key + ' 并热生效');
+    }
+    function rotateToken(i) {
+      const t = state.tokens[i];
+      const rand = (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)).slice(0, 28);
+      t.sha = rand.slice(0, 8);
+      state.generatedToken = { name: t.name, plain: 'elk_' + rand };
+      render();
+      toast('已轮换 ' + t.name + ' 的 Token，旧 Token 立即失效');
+    }
+    function deleteToken(i) {
+      const t = state.tokens[i];
+      const activeAdmins = state.tokens.filter(x => x.admin && !x.disabled);
+      if (t.admin && !t.disabled && activeAdmins.length === 1) {
+        return toast('操作拒绝：不能删除最后一个有效管理员');
+      }
+      state.tokens.splice(i, 1);
+      render();
+      toast('已永久删除成员 ' + t.name);
+    }
+    function runDemoLocate() {
+      state.locateInput = document.getElementById('locate-stack').value;
+      render();
+      if (state.locateInput !== tracedLog.stack) toast('离线示例仅包含追踪日志中的堆栈和源码');
+    }
+    function jumpToLocate() {
+      state.locateInput = tracedLog.stack;
+      state.locateContext = {env:tracedLog.env,host:tracedLog.host};
+      state.codeTab = 'locate';
+      navigate('code');
+      toast('已携带异常堆栈跳转至源码定位页');
+    }
+    function render() {
+      document.getElementById('nav-token-count').textContent = state.tokens.length + '人';
+      const fn = { overview: renderOverview, storage: renderStorage, doctor: renderDoctor, auth: renderAuth, elk: renderElk, code: renderCode, audit: renderAudit }[state.page];
+      document.getElementById('main').innerHTML = (reviewingCalls && ['elk','code'].includes(state.page) ? `<button class="btn" onclick="returnToCalls()">← 返回原审计列表</button>` : '') + fn() + '<section id="task-panel" class="card stack"></section>';
+      const field = document.getElementById('locate-stack');
+      if (field) field.value = state.locateInput;
+      drawTasks();
+    }
+
+    document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => { reviewingCalls = false; incidentFilter = null; navigate(b.dataset.page); }));
+    applyTheme();
+    render();
+  </script>
+</body>
+</html>

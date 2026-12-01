@@ -1,0 +1,230 @@
+"""管理员身份校验、可信代理、限流和写请求同源策略。"""
+import ipaddress
+import math
+import os
+import threading
+import time
+import urllib.parse
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def normalize_origin(raw):
+    """把 Origin 字符串规范化为 (scheme, host_lower, effective_port) 与规范文本；非法返回 (None, None)。"""
+    if not raw or not isinstance(raw, str):
+        return None, None
+    s = raw.strip()
+    if not s or s.lower() == "null":
+        return None, None
+    parts = urllib.parse.urlsplit(s)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None, None
+    if parts.username or parts.password or parts.query or parts.fragment:
+        return None, None
+    if parts.path not in ("", "/"):
+        return None, None
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return None, None
+    host = parts.hostname.lower()
+    default_port = (parts.scheme == "https" and port == 443) or (parts.scheme == "http" and port == 80)
+    host_fmt = "[%s]" % host if ":" in host else host
+    text = "%s://%s" % (parts.scheme, host_fmt) if default_port else "%s://%s:%d" % (parts.scheme, host_fmt, port)
+    return (parts.scheme, host, port), text
+
+
+def resolve_admin_origins(http_mod, server_port=None, environ=None):
+    """解析管理写接口允许的同源基准（绝不参考 Host 或 X-Forwarded-*）。
+
+    优先级：
+      1. ELK_HTTP_ADMIN_ORIGIN（显式配置，逗号分隔可多个）
+      2. ELK_DOMAIN（推导 https://<ELK_DOMAIN>）
+      3. 仅回环监听（127.0.0.1 / localhost / ::1）时默认使用监听协议 + 回环地址 + 端口
+      4. 非回环监听且未配置上述变量 → 空集合（管理 GET 只读可看，写接口一律 403）
+    """
+    env = os.environ if environ is None else environ
+    explicit = (env.get("ELK_HTTP_ADMIN_ORIGIN") or "").strip()
+    if explicit:
+        keys, texts = set(), []
+        for item in explicit.split(","):
+            key, text = normalize_origin(item)
+            if key:
+                keys.add(key)
+                if text not in texts:
+                    texts.append(text)
+        return {"keys": keys, "origins": texts, "source": "ELK_HTTP_ADMIN_ORIGIN",
+                "write_enabled": bool(keys), "hint": "" if keys else "ELK_HTTP_ADMIN_ORIGIN 格式无效"}
+    domain = (env.get("ELK_DOMAIN") or "").strip()
+    if domain:
+        cand = domain if "://" in domain else ("https://" + domain)
+        key, text = normalize_origin(cand)
+        if key:
+            return {"keys": {key}, "origins": [text], "source": "ELK_DOMAIN",
+                    "write_enabled": True, "hint": ""}
+    host = (getattr(http_mod, "HOST", "") or "").strip().lower()
+    if host in LOOPBACK_HOSTS:
+        scheme = "https" if env.get("ELK_HTTP_CERT") else "http"
+        port = int(server_port or getattr(http_mod, "PORT", 8765))
+        cands = [host]
+        if host in ("127.0.0.1", "localhost"):
+            cands = ["127.0.0.1", "localhost"]
+        keys, texts = set(), []
+        for h in cands:
+            h_fmt = "[%s]" % h if ":" in h else h
+            key, text = normalize_origin("%s://%s:%d" % (scheme, h_fmt, port))
+            if key:
+                keys.add(key)
+                texts.append(text)
+        return {"keys": keys, "origins": texts, "source": "loopback",
+                "write_enabled": True, "hint": ""}
+    return {"keys": set(), "origins": [], "source": "unconfigured", "write_enabled": False,
+            "hint": "非回环监听且未配置 ELK_HTTP_ADMIN_ORIGIN（或 ELK_DOMAIN），当前管理控制台仅开放只读查询；"
+                    "请在 .env 中设置 ELK_HTTP_ADMIN_ORIGIN（如 https://elk-mcp.example.com）后重启服务。"}
+
+
+def _clean_ip(raw):
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if s.startswith("[") and "]" in s:
+        s = s[1:s.index("]")]
+    try:
+        addr = ipaddress.ip_address(s)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        return str(addr.ipv4_mapped)
+    return str(addr)
+
+
+def _trusted_networks(environ=None):
+    env = os.environ if environ is None else environ
+    raw = (env.get("ELK_HTTP_TRUSTED_PROXIES") or "").strip()
+    nets = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def client_ip(handler, environ=None):
+    """提取限流用客户端 IP：直连固定取对端 IP；仅当对端属于 ELK_HTTP_TRUSTED_PROXIES 时读取代理转发头。"""
+    peer_raw = handler.client_address[0] if getattr(handler, "client_address", None) else "127.0.0.1"
+    peer = _clean_ip(peer_raw) or str(peer_raw)
+    nets = _trusted_networks(environ)
+    if not nets:
+        return peer
+    try:
+        peer_addr = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if not any(peer_addr in net for net in nets):
+        return peer
+    # 仅信任显式可信代理覆盖的转发头；解析失败回退连接对端
+    real_ip = _clean_ip(handler.headers.get("X-Real-IP") or "")
+    if real_ip:
+        return real_ip
+    xff = handler.headers.get("X-Forwarded-For") or ""
+    if xff:
+        first = _clean_ip(xff.split(",")[0])
+        if first:
+            return first
+    return peer
+
+
+class AuthRateLimiter:
+    """按客户端 IP 统计 401 鉴权失败，1 分钟内超限短暂封禁 60 秒。"""
+
+    def __init__(self, max_failures=10, window_sec=60, ban_sec=60):
+        self.max_failures = max_failures
+        self.window_sec = window_sec
+        self.ban_sec = ban_sec
+        self._lock = threading.Lock()
+        self._fails = {}
+        self._bans = {}
+
+    def check(self, ip, now=None):
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            until = self._bans.get(ip, 0)
+            if until > now:
+                return True, max(1, int(math.ceil(until - now)))
+            if ip in self._bans:
+                del self._bans[ip]
+            return False, 0
+
+    def record_failure(self, ip, now=None):
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            cutoff = now - self.window_sec
+            hist = [t for t in self._fails.get(ip, []) if t >= cutoff]
+            hist.append(now)
+            self._fails[ip] = hist
+            if len(hist) >= self.max_failures:
+                self._bans[ip] = now + self.ban_sec
+                self._fails[ip] = []
+                return True
+            return False
+
+    def reset(self):
+        with self._lock:
+            self._fails.clear()
+            self._bans.clear()
+
+
+RATE_LIMITER = AuthRateLimiter()
+
+
+def authenticate_admin(handler, http_mod, environ=None):
+    """严格具名管理员鉴权：即使 ELK_HTTP_NO_AUTH=1 也拒绝匿名，逐请求校验成员 Token 与 admin=true。
+    返回 (user, err_code, err_msg, extra_headers, ip)。"""
+    ip = client_ip(handler, environ)
+    blocked, retry_after = RATE_LIMITER.check(ip)
+    if blocked:
+        return None, 429, "鉴权失败次数过多，请 %d 秒后重试" % retry_after, {"Retry-After": str(retry_after)}, ip
+    auth = handler.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+    tokens_store = getattr(http_mod, "TOKENS", None)
+    user = tokens_store.lookup(token) if (token and tokens_store is not None) else None
+    if not user or not user.get("name") or user.get("name") == "anonymous":
+        RATE_LIMITER.record_failure(ip)
+        msg = ("未配置成员 token 表，无法登录管理控制台"
+               if tokens_store is None else "未授权：请提供有效的管理员 Bearer token")
+        return None, 401, msg, {"WWW-Authenticate": 'Bearer realm="elk-admin"'}, ip
+    if user.get("admin") is not True:
+        return None, 403, "无权限：管理控制台仅限管理员（admin=true）访问", None, ip
+    return user, None, None, None, ip
+
+
+def check_write_origin(handler, http_mod, method, environ=None):
+    """管理写接口要求精确匹配配置的公开 Origin；缺失、null 或不匹配均 403。"""
+    if method not in ("POST", "PATCH", "DELETE", "PUT"):
+        return None
+    server_port = handler.server.server_address[1] if getattr(handler, "server", None) else None
+    policy = resolve_admin_origins(http_mod, server_port=server_port, environ=environ)
+    if not policy["write_enabled"]:
+        return policy["hint"] or "未配置管理控制台公开 Origin，拒绝写操作"
+    origin = handler.headers.get("Origin")
+    key, _ = normalize_origin(origin)
+    if not key or key not in policy["keys"]:
+        return "Origin 校验失败：管理写接口要求精确匹配允许的公开 Origin"
+    return None
+
+
+def _tokens_writable_info(http_mod):
+    path = getattr(http_mod, "TOKENS_FILE", "") or ""
+    if not path:
+        return {"writable": False, "path": "", "reason": "未设置 ELK_HTTP_TOKENS_FILE（当前仅使用环境变量）"}
+    if os.path.exists(path):
+        writable = os.access(path, os.W_OK)
+        return {"writable": writable, "path": path, "reason": "" if writable else "tokens 文件不可写（可能为只读挂载）"}
+    parent = os.path.dirname(os.path.abspath(path))
+    writable = os.path.isdir(parent) and os.access(parent, os.W_OK)
+    return {"writable": writable, "path": path, "reason": "" if writable else "tokens 目录不存在或不可写"}

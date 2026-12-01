@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>elk-mcp 管理员运维控制台</title>
+  <link rel="stylesheet" href="/admin/style.css" />
+</head>
+<body>
+  <!-- 登录视图 -->
+  <section id="login-view" class="login-wrap">
+    <div class="card login-card stack">
+      <div class="brand">
+        <div class="logo mono">E</div>
+        <div>
+          <h1>elk-mcp 管理员控制台</h1>
+          <div class="muted">仅限具名管理员（admin=true）使用 Bearer Token 登录</div>
+        </div>
+      </div>
+      <form id="login-form" class="stack" autocomplete="off">
+        <label class="field-label" for="token-input">管理员 Bearer Token</label>
+        <input id="token-input" type="password" placeholder="elk_..." required class="mono" />
+        <div id="login-error" class="alert alert-error hidden"></div>
+        <button id="login-btn" type="submit" class="btn btn-primary">验证并进入控制台</button>
+      </form>
+      <div class="muted small">Token 仅保存在当前标签页 sessionStorage，关闭标签页自动清除；即使服务端开启 ELK_HTTP_NO_AUTH 仍强制校验具名管理员身份。</div>
+    </div>
+  </section>
+
+  <!-- 控制台主壳 -->
+  <div id="app-shell" class="shell hidden">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo mono">E</div>
+        <div>
+          <div class="flex">
+            <strong class="title-sm">elk-mcp 管理员控制台</strong>
+            <span id="top-version" class="pill mono muted"></span>
+            <span id="top-health" class="pill pill-success">运行中</span>
+          </div>
+          <div class="muted small">第 1 批交付：故障排查、服务总览、调用审计与运维日志</div>
+        </div>
+      </div>
+      <div class="flex">
+        <span id="top-user" class="pill muted"></span>
+        <span id="top-perms" class="flex"></span>
+        <button id="theme-btn" type="button" class="btn">切换主题</button>
+        <button id="logout-btn" type="button" class="btn">退出登录</button>
+      </div>
+    </header>
+
+    <div id="origin-banner" class="banner banner-warn hidden"></div>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="nav-group">
+          <div class="nav-group-title">第 1 批 · 故障排查</div>
+          <button type="button" class="nav-btn active" data-page="overview">
+            <span>① 总览与服务状态</span>
+            <span id="nav-overview-dot" class="dot"></span>
+          </button>
+          <button type="button" class="nav-btn" data-page="calls">
+            <span>② MCP 调用审计</span>
+            <span id="nav-calls-badge" class="mono muted small"></span>
+          </button>
+          <button type="button" class="nav-btn" data-page="audit">
+            <span>③ 管理变更审计</span>
+            <span class="mono muted small">audit</span>
+          </button>
+          <button type="button" class="nav-btn" data-page="logs">
+            <span>④ 运维日志查看器</span>
+            <span class="mono muted small">logs</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-title">后续批次规划</div>
+          <div class="muted small nav-planned">• 第 2 批：成员 Token CRUD、磁盘 GC、Doctor、后台任务</div>
+          <div class="muted small nav-planned">• 第 3 批：ELK 追踪、堆栈源码定位、索引准备</div>
+        </div>
+
+        <div class="subcard sidebar-note">
+          <strong>安全与时效约定</strong>
+          <div class="muted small">
+            • 生产环境永不自动探活<br />
+            • 首屏仅读快照不阻塞目录扫描<br />
+            • 轮转截断时如实标注覆盖窗口<br />
+            • 动态内容纯 textContent 渲染
+          </div>
+        </div>
+      </aside>
+
+      <main id="main" class="main"></main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/admin/app.js"></script>
+</body>
+</html>

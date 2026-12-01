@@ -46,6 +46,7 @@ import envfile  # noqa: E402
 
 envfile.apply_from_argv()  # 必须在导入 elk_core 之前：其 CONFIG_PATH 在导入时读取 ELK_CONFIG
 import mcp_server as mcp  # noqa: E402
+import admin_api  # noqa: E402
 
 HOST = os.environ.get("ELK_HTTP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ELK_HTTP_PORT") or 8765)
@@ -53,6 +54,7 @@ PATH = "/" + os.environ.get("ELK_HTTP_PATH", "/mcp").strip("/")
 TOKENS_FILE = os.environ.get("ELK_HTTP_TOKENS_FILE", "")
 TOKENS_ENV = os.environ.get("ELK_HTTP_TOKENS", "").strip()
 NO_AUTH = os.environ.get("ELK_HTTP_NO_AUTH", "").lower() in ("1", "true", "yes")
+ADMIN_UI = os.environ.get("ELK_HTTP_ADMIN_UI", "1").lower() in ("1", "true", "yes")
 DISABLED = {t.strip() for t in os.environ.get("ELK_HTTP_DISABLED_TOOLS", "").split(",") if t.strip()}
 ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("ELK_HTTP_ALLOWED_ORIGINS", "").split(",") if o.strip()}
 MAX_BODY = int(os.environ.get("ELK_HTTP_MAX_BODY") or 1048576)
@@ -62,6 +64,8 @@ GN_PREFIX = "/gitnexus"
 GN_TOKEN = secrets.token_urlsafe(32)  # 仅本进程与托管的 gitnexus 之间使用，每次启动随机生成
 # 会改写服务端 worktree / 索引分组的 gitnexus 工具：共享服务上只读，一律拒绝
 GN_BLOCKED = {"rename", "group_sync"}
+STARTED_AT = time.time()
+GN_STATE = {"pid": None, "restarts": 0, "started_at": None, "error": None}
 
 
 def sha256(token):
@@ -83,24 +87,26 @@ def token_items(data):
 
 
 class Tokens:
-    """成员 token：tokens 文件按 mtime 自动重新加载，增删成员无需重启；ELK_HTTP_TOKENS 中的条目（static）
+    """成员 token：tokens 文件按 (mtime_ns, size, ino) 自动重新加载，增删成员无需重启；ELK_HTTP_TOKENS 中的条目（static）
     启动时读取一次，与文件合并。只配置环境变量时，镜像默认的 tokens 文件路径不存在也可以正常使用。"""
 
     def __init__(self, path, static=None):
-        self.path, self.static, self.mtime, self.items, self.lock = path, static, None, [], threading.Lock()
+        self.path, self.static, self.mtime, self._stat_key = path, static, None, None
+        self.items, self.lock = [], threading.Lock()
 
     def _load(self):
         if not self.path or (self.static is not None and not os.path.exists(self.path)):
             if self.mtime != "env":
-                self.items, self.mtime = list(self.static or []), "env"
+                self.items, self.mtime, self._stat_key = list(self.static or []), "env", "env"
                 log("已加载 %d 个成员 token（ELK_HTTP_TOKENS）" % len(self.items))
             return
-        mtime = os.stat(self.path).st_mtime
-        if mtime == self.mtime:
+        st = os.stat(self.path)
+        stat_key = (getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_size, st.st_ino)
+        if stat_key == self._stat_key:
             return
         with open(self.path, encoding="utf-8") as f:
             items = token_items(json.load(f))
-        self.items, self.mtime = (self.static or []) + items, mtime
+        self.items, self.mtime, self._stat_key = (self.static or []) + items, st.st_mtime, stat_key
         log("已加载 %d 个成员 token（%s%s）" % (len(self.items), self.path,
                                           "，含 ELK_HTTP_TOKENS" if self.static is not None else ""))
 
@@ -110,8 +116,9 @@ class Tokens:
                 self._load()
             except (OSError, ValueError, KeyError) as e:  # 文件临时损坏时沿用上一次的有效内容
                 log("tokens 文件读取失败，沿用旧内容：%s" % e)
+            items = self.items
         digest = sha256(token)
-        for t in self.items:
+        for t in items:
             if hmac.compare_digest(t["sha256"], digest):
                 return t
         return None
@@ -169,11 +176,22 @@ def process(req, user):
     if invalid_params:
         return (mcp.reply(req["id"], error={"code": -32602, "message": "Invalid params"})
                 if req.get("id") is not None else None)
+    start = time.time()
+    who = user.get("name") if user and user.get("name") != "anonymous" else ""
     req, denied = restrict(req, user)
     if denied:
+        if req.get("method") == "tools/call" and who:
+            p = req.get("params") or {}
+            content = ((denied.get("result") or {}).get("content") or [{}])[0]
+            mcp.diag.log_call(p.get("name"), p.get("arguments") or {}, False,
+                              int((time.time() - start) * 1000), err=content.get("text") or "权限被拒绝",
+                              user=who, include_refs=False)
         return denied
-    start = time.time()
-    msg = mcp.handle(req)
+    mcp.diag.set_call_user(who)
+    try:
+        msg = mcp.handle(req)
+    finally:
+        mcp.diag.set_call_user(None)
     if req.get("method") == "tools/call" and msg is not None:
         p = req.get("params") or {}
         err = (msg.get("result") or {}).get("isError")
@@ -182,6 +200,75 @@ def process(req, user):
     elif req.get("method") == "tools/list" and msg and DISABLED:
         msg["result"] = {"tools": [t for t in msg["result"]["tools"] if t["name"] not in DISABLED]}
     return msg
+
+
+class ProxyAuditResult:
+    """Observe the response without changing the bytes forwarded to the client."""
+    limit = 4 * 1024 * 1024
+
+    def __init__(self, request_id, content_type):
+        self.request_id = request_id
+        self.sse = content_type.split(";")[0].strip().lower() == "text/event-stream"
+        self.buffer = bytearray()
+        self.event = []
+        self.event_size = 0
+        self.skip = False
+        self.partial_line = False
+        self.ok = None
+
+    def observe_message(self, raw):
+        try:
+            msg = json.loads(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            return
+        if not isinstance(msg, dict) or "id" not in msg or msg["id"] != self.request_id:
+            return
+        if "error" in msg:
+            self.ok = False
+        elif isinstance(msg.get("result"), dict):
+            self.ok = msg["result"].get("isError") is not True
+
+    def feed(self, chunk):
+        if self.ok is not None:
+            return
+        if not self.sse:
+            if len(self.buffer) + len(chunk) <= self.limit and not self.skip:
+                self.buffer.extend(chunk)
+            else:
+                self.skip = True
+            return
+        parts = chunk.split(b"\n")
+        for i, part in enumerate(parts):
+            if len(self.buffer) + len(part) > self.limit:
+                self.skip = self.partial_line = True
+            if not self.partial_line:
+                self.buffer.extend(part)
+            if i < len(parts) - 1:
+                if not self.partial_line:
+                    self.line(bytes(self.buffer).rstrip(b"\r"))
+                self.buffer.clear()
+                self.partial_line = False
+
+    def line(self, raw):
+        if not raw:
+            if self.event and not self.skip:
+                self.observe_message(b"\n".join(self.event))
+            self.event.clear()
+            self.event_size = 0
+            self.skip = False
+        elif raw == b"data" or raw.startswith(b"data:"):
+            data = raw[5:]
+            if data.startswith(b" "):
+                data = data[1:]
+            self.event_size += len(data) + 1
+            if self.event_size > self.limit:
+                self.skip = True
+            if not self.skip:
+                self.event.append(data)
+
+    def finish(self):
+        if not self.sse and not self.skip:
+            self.observe_message(self.buffer)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -234,6 +321,34 @@ class Handler(BaseHTTPRequestHandler):
     def _is_gitnexus(self):
         return GITNEXUS and (self.path == GN_PREFIX or self.path.startswith(GN_PREFIX + "/"))
 
+    def _is_admin_ui(self):
+        p = self.path.split("?", 1)[0]
+        return ADMIN_UI and (p == "/admin" or p.startswith("/admin/"))
+
+    def _is_admin_api(self):
+        p = self.path.split("?", 1)[0]
+        return ADMIN_UI and (p == "/api/admin" or p.startswith("/api/admin/"))
+
+    def _read_body(self):
+        """先读完请求体再做任何拒绝：keep-alive 下未读的请求体会被当成下一个请求解析。返回 (body, ok)。"""
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            self._error(400, "Transfer-Encoding 不受支持，请发送 Content-Length")
+            return None, False
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length < 0:
+                raise ValueError()
+        except ValueError:
+            self.close_connection = True
+            self._error(400, "Content-Length 无效")
+            return None, False
+        if length > MAX_BODY:
+            self.close_connection = True
+            self._error(413, "请求体过大")
+            return None, False
+        return (self.rfile.read(length) if length > 0 else b""), True
+
     def _proxy_gitnexus(self, body=b""):
         """以成员 token 鉴权后，把请求转发给本机托管的 gitnexus MCP（换成内部 token）；SSE/分块响应边读边转发。"""
         if not self._origin_ok():
@@ -241,19 +356,30 @@ class Handler(BaseHTTPRequestHandler):
         user = self._auth()
         if not user:
             return
+        who = user.get("name") if user.get("name") != "anonymous" else ""
         if not user["code"]:
+            if who:
+                mcp.diag.log_call("gitnexus:proxy", {}, False, 0,
+                                  err="当前成员没有源码查看权限", user=who, include_refs=False)
             return self._error(403, "当前成员没有源码查看权限")
+        gn_tool, gn_args, start = None, {}, time.time()
         if body:
             try:
                 req = json.loads(body.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 req = None
             if isinstance(req, dict) and req.get("method") == "tools/call":
-                tool = (req.get("params") or {}).get("name")
-                log("%s gitnexus:%s" % (user["name"], tool))
-                if tool in GN_BLOCKED:
-                    return self._send(200, mcp.reply(req.get("id"), {"content": [{"type": "text", "text": (
-                        "团队共享的 GitNexus 为只读，不支持 %s。需要重构时请在自己本机的仓库中操作。" % tool)}],
+                params = req.get("params") or {}
+                gn_tool = params.get("name")
+                gn_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+                log("%s gitnexus:%s" % (user["name"], gn_tool))
+                if gn_tool in GN_BLOCKED:
+                    deny_text = ("团队共享的 GitNexus 为只读，不支持 %s。需要重构时请在自己本机的仓库中操作。" % gn_tool)
+                    if who:
+                        mcp.diag.log_call("gitnexus:" + str(gn_tool), gn_args, False,
+                                          int((time.time() - start) * 1000), err=deny_text,
+                                          user=who, include_refs=False)
+                    return self._send(200, mcp.reply(req.get("id"), {"content": [{"type": "text", "text": deny_text}],
                         "isError": True}))
         headers = {k: self.headers[k] for k in ("Content-Type", "Accept", "Mcp-Session-Id",
                                                  "Mcp-Protocol-Version", "Last-Event-ID") if self.headers.get(k)}
@@ -265,7 +391,13 @@ class Handler(BaseHTTPRequestHandler):
             resp = conn.getresponse()
         except OSError as e:
             conn.close()
+            if gn_tool and who:
+                mcp.diag.log_call("gitnexus:" + str(gn_tool), gn_args, False,
+                                  int((time.time() - start) * 1000), err="GitNexus 服务暂不可用: %s" % e,
+                                  user=who, include_refs=False)
             return self._error(502, "GitNexus 服务暂不可用（%s），请稍后重试或联系管理员" % e)
+        audit = ProxyAuditResult(req.get("id"), resp.getheader("Content-Type") or "") if gn_tool and who else None
+        complete = False
         self.send_response(resp.status)
         for k in ("Content-Type", "Mcp-Session-Id", "Mcp-Protocol-Version", "Cache-Control", "Allow"):
             if resp.getheader(k):
@@ -276,6 +408,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+                if audit:
+                    if audit.sse:
+                        audit.feed(data)
+                    else:
+                        audit.observe_message(data)
             else:
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
@@ -285,16 +422,36 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     self.wfile.flush()
+                    if audit:
+                        audit.feed(chunk)
                 self.wfile.write(b"0\r\n\r\n")
                 self.close_connection = True
-        except (BrokenPipeError, ConnectionResetError):
+            complete = True
+        except (OSError, http.client.HTTPException):
             self.close_connection = True
         finally:
             conn.close()
+            if gn_tool and who:
+                audit.finish()
+                ok = complete and 200 <= resp.status < 300 and audit.ok is True
+                if not 200 <= resp.status < 300:
+                    error = "GitNexus HTTP %d" % resp.status
+                elif complete and audit.ok is False:
+                    error = "GitNexus 工具返回错误"
+                else:
+                    error = "GitNexus 调用结果未知：未收到完整终态响应"
+                mcp.diag.log_call("gitnexus:" + str(gn_tool), gn_args, ok,
+                                  int((time.time() - start) * 1000),
+                                  err=None if ok else error,
+                                  user=who, include_refs=False)
 
     def do_GET(self):
         if self.path.split("?")[0] == "/healthz":
             return self._send(200, b"ok", "text/plain")
+        if self._is_admin_ui():
+            return admin_api.serve_static(self, self.path)
+        if self._is_admin_api():
+            return admin_api.handle_api(self, sys.modules[__name__], "GET", self.path)
         if self._is_gitnexus():
             return self._proxy_gitnexus()
         if self.path.split("?")[0] == PATH:  # 不提供服务端推送的 SSE 流
@@ -302,26 +459,26 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404)
 
     def do_DELETE(self):
+        if self._is_admin_api():
+            return admin_api.handle_api(self, sys.modules[__name__], "DELETE", self.path)
         if self._is_gitnexus():
             return self._proxy_gitnexus()
         self._send(405, headers={"Allow": "POST"})  # elk MCP 无状态，没有会话可结束
 
+    def do_PATCH(self):
+        body, ok = self._read_body()
+        if not ok:
+            return
+        if self._is_admin_api():
+            return admin_api.handle_api(self, sys.modules[__name__], "PATCH", self.path, body)
+        self._send(405, headers={"Allow": "POST"})
+
     def do_POST(self):
-        # 先读完请求体再做任何拒绝：keep-alive 下未读的请求体会被当成下一个请求解析
-        if self.headers.get("Transfer-Encoding"):
-            self.close_connection = True
-            return self._error(400, "Transfer-Encoding 不受支持，请发送 Content-Length")
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length < 0:
-                raise ValueError()
-        except ValueError:
-            self.close_connection = True
-            return self._error(400, "Content-Length 无效")
-        if length > MAX_BODY:
-            self.close_connection = True
-            return self._error(413, "请求体过大")
-        body = self.rfile.read(length) if length > 0 else b""
+        body, ok = self._read_body()
+        if not ok:
+            return
+        if self._is_admin_api():
+            return admin_api.handle_api(self, sys.modules[__name__], "POST", self.path, body)
         if self._is_gitnexus():
             return self._proxy_gitnexus(body)
         if self.path.split("?")[0] != PATH:
@@ -346,11 +503,18 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, msg) if msg is not None else self._send(202)
 
 
+class HTTPServer(ThreadingHTTPServer):
+    """扩大监听队列（默认 5），避免并发突发连接被内核 RST。"""
+    daemon_threads = True
+    request_queue_size = 64
+
+
 def start_gitnexus():
     """托管 gitnexus MCP（只监听 127.0.0.1，内部 token 经环境变量传入，不出现在命令行）；退出后自动重启。"""
     ccfg = mcp.code.load_code_config()
     gn = mcp.code.gitnexus(ccfg)
     if gn.get("error"):
+        GN_STATE["error"] = gn["error"]
         log("%s；/gitnexus/mcp 不可用" % gn["error"])
         return
     log("使用 %s" % mcp.code.gitnexus_bin.describe(gn))
@@ -358,12 +522,18 @@ def start_gitnexus():
     env = dict(mcp.code._gitnexus_env(ccfg), GITNEXUS_MCP_AUTH_TOKEN=GN_TOKEN)
 
     def loop():
+        first = True
         while True:
             with open(logfile, "a", encoding="utf-8") as out:
                 proc = subprocess.Popen(gn["argv"] + ["mcp", "--http", "--host", "127.0.0.1", "--port", str(GN_PORT)],
                                         env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                GN_STATE.update(pid=proc.pid, started_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"), error=None)
+                if not first:
+                    GN_STATE["restarts"] = GN_STATE.get("restarts", 0) + 1
+                first = False
                 log("gitnexus MCP 已启动（pid %d，127.0.0.1:%d，转发路径 %s/mcp）" % (proc.pid, GN_PORT, GN_PREFIX))
                 code = proc.wait()
+            GN_STATE.update(pid=None, error="退出码 %s" % code)
             log("gitnexus MCP 退出（%s），5 秒后重启，详见 %s" % (code, logfile))
             time.sleep(5)
 
@@ -394,8 +564,7 @@ def main():
         TOKENS._load()  # 启动时校验并加载一次，文件有误时直接报错退出
         if not TOKENS.items:
             log("警告：tokens 文件中没有可用成员，所有请求都会被拒绝")
-    srv = ThreadingHTTPServer((HOST, PORT), Handler)
-    srv.daemon_threads = True
+    srv = HTTPServer((HOST, PORT), Handler)
     scheme = "http"
     cert, key = os.environ.get("ELK_HTTP_CERT"), os.environ.get("ELK_HTTP_KEY")
     if cert:
@@ -403,8 +572,12 @@ def main():
         ctx.load_cert_chain(cert, key or None)
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
         scheme = "https"
-    log("elk MCP HTTP 服务已启动: %s://%s:%d%s（鉴权: %s，禁用工具: %s）"
-        % (scheme, HOST, PORT, PATH, "关闭" if NO_AUTH else "Bearer token", ",".join(sorted(DISABLED)) or "无"))
+    global STARTED_AT
+    STARTED_AT = time.time()
+    log("elk MCP HTTP 服务已启动: %s://%s:%d%s（鉴权: %s，禁用工具: %s%s）"
+        % (scheme, HOST, PORT, PATH, "关闭" if NO_AUTH else "Bearer token",
+           ",".join(sorted(DISABLED)) or "无",
+           "，管理控制台: /admin" if ADMIN_UI else ""))
     scfg = mcp.repo_sync.load_sync_config()
     if scfg:
         bad = mcp.repo_sync.gitlab_auth.problem(scfg["auth"])

@@ -1,0 +1,175 @@
+"""管理员控制台的静态资源和 HTTP 路由。"""
+import os
+import urllib.parse
+import elk_core as core
+
+from admin_auth import (
+    AuthRateLimiter, LOOPBACK_HOSTS, RATE_LIMITER, authenticate_admin, check_write_origin, client_ip,
+    normalize_origin, resolve_admin_origins, _tokens_writable_info,
+)
+from admin_audit import (
+    AUDIT_LOG_BACKUPS, AUDIT_LOG_MAX, AuditWriteError, admin_audit_path, query_call_logs, read_admin_audit, write_admin_audit,
+)
+from admin_logs import SAFE_INDEX_LOG, list_op_logs, read_op_log
+from admin_overview import (
+    SNAPSHOTS, SnapshotManager, _collect_elk_connectivity_snapshot, _lightweight_server_info,
+)
+
+
+UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
+
+
+CSP_HEADER = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; "
+    "img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+)
+API_SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+STATIC_SECURITY_HEADERS = {
+    "Content-Security-Policy": CSP_HEADER,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-cache",
+}
+CONTENT_TYPES = {
+    ".html": "text/html",
+    ".css": "text/css",
+    ".js": "application/javascript",
+    ".svg": "image/svg+xml",
+    ".json": "application/json",
+}
+
+
+def serve_static(handler, raw_path):
+    path = raw_path.split("?", 1)[0]
+    if path in ("/admin", "/admin/"):
+        rel = "index.html"
+    elif path.startswith("/admin/"):
+        rel = path[len("/admin/"):]
+    else:
+        return handler._send(404)
+    if not rel or ".." in rel or "/" in rel or "\\" in rel:
+        return handler._send(404)
+    ui_root = os.path.realpath(UI_DIR)
+    target = os.path.realpath(os.path.join(ui_root, rel))
+    if os.path.dirname(target) != ui_root or not os.path.isfile(target):
+        return handler._send(404)
+    ext = os.path.splitext(target)[1].lower()
+    ctype = CONTENT_TYPES.get(ext, "application/octet-stream")
+    try:
+        with open(target, "rb") as f:
+            data = f.read()
+    except OSError:
+        return handler._send(500)
+    return handler._send(200, data, ctype, headers=STATIC_SECURITY_HEADERS)
+
+
+def _send_json(handler, status, payload, extra_headers=None):
+    headers = dict(API_SECURITY_HEADERS)
+    if extra_headers:
+        headers.update(extra_headers)
+    handler._send(status, payload, "application/json", headers=headers)
+
+
+def _int_qs(qs, key, default):
+    val = (qs.get(key) or [None])[0]
+    if val is None or val == "":
+        return default
+    try:
+        return int(val)
+    except ValueError:
+        return default
+
+
+def handle_api(handler, http_mod, method, raw_path, body=b""):
+    """统一处理 /api/admin/* 请求。"""
+    parsed = urllib.parse.urlsplit(raw_path)
+    path = parsed.path.rstrip("/")
+    qs = urllib.parse.parse_qs(parsed.query)
+
+    # 1. 严格具名管理员鉴权（含 IP 401 限流，无视 NO_AUTH）
+    user, err_code, err_msg, err_headers, _ = authenticate_admin(handler, http_mod)
+    if err_code:
+        return _send_json(handler, err_code, {"error": err_msg}, err_headers)
+
+    # 2. 写接口严格同源校验
+    origin_err = check_write_origin(handler, http_mod, method)
+    if origin_err:
+        return _send_json(handler, 403, {"error": origin_err})
+
+    server_port = handler.server.server_address[1] if getattr(handler, "server", None) else None
+
+    if method == "GET" and path == "/api/admin/me":
+        origin_policy = resolve_admin_origins(http_mod, server_port=server_port)
+        return _send_json(handler, 200, {
+            "user": {
+                "name": user["name"],
+                "admin": bool(user.get("admin")),
+                "prod": bool(user.get("prod")),
+                "code": bool(user.get("code")),
+            },
+            "server_version": http_mod.mcp.SERVER_INFO["version"],
+            "write_enabled": origin_policy["write_enabled"],
+            "write_origin_source": origin_policy["source"],
+            "write_origins": origin_policy["origins"],
+            "write_hint": origin_policy["hint"],
+            "tokens_storage": _tokens_writable_info(http_mod),
+            "batch": 1,
+        })
+
+    if method == "GET" and path == "/api/admin/overview":
+        force = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+        base = _lightweight_server_info(http_mod, server_port=server_port)
+        base["snapshots"] = {
+            "storage": SNAPSHOTS.get("storage", trigger_refresh=True, force=force),
+            "calls_24h": SNAPSHOTS.get("calls_24h", trigger_refresh=True, force=force),
+            "elk_connectivity": SNAPSHOTS.get("elk_connectivity", trigger_refresh=True, force=force),
+        }
+        return _send_json(handler, 200, base)
+
+    if method == "GET" and path == "/api/admin/logs/calls":
+        hours_raw = (qs.get("hours") or [None])[0]
+        hours = _int_qs(qs, "hours", None) if hours_raw else None
+        days = _int_qs(qs, "days", 7)
+        data = query_call_logs(
+            days=days,
+            hours=hours,
+            since=(qs.get("since") or [None])[0],
+            until=(qs.get("until") or [None])[0],
+            user=(qs.get("user") or [None])[0],
+            tool=(qs.get("tool") or [None])[0],
+            env=(qs.get("env") or [None])[0],
+            cat=(qs.get("cat") or [None])[0],
+            ok=(qs.get("ok") or [None])[0],
+            event_id=(qs.get("event_id") or [None])[0],
+            page=_int_qs(qs, "page", 1),
+            page_size=_int_qs(qs, "page_size", 50),
+        )
+        return _send_json(handler, 200, data)
+
+    if method == "GET" and path == "/api/admin/logs/audit":
+        data = read_admin_audit(
+            days=_int_qs(qs, "days", 30),
+            actor=(qs.get("actor") or [None])[0],
+            action=(qs.get("action") or [None])[0],
+            page=_int_qs(qs, "page", 1),
+            page_size=_int_qs(qs, "page_size", 50),
+        )
+        return _send_json(handler, 200, data)
+
+    if method == "GET" and path == "/api/admin/logs/files":
+        return _send_json(handler, 200, {"files": list_op_logs()})
+
+    if method == "GET" and path == "/api/admin/logs/file":
+        name = (qs.get("name") or [""])[0]
+        if not name:
+            return _send_json(handler, 400, {"error": "缺少 name 参数"})
+        data = read_op_log(name, lines=_int_qs(qs, "lines", 200), grep=(qs.get("grep") or [None])[0])
+        if data is None:
+            return _send_json(handler, 403, {"error": "不允许读取该日志文件（不在白名单中）"})
+        return _send_json(handler, 200, data)
+
+    return _send_json(handler, 404, {"error": "未知管理接口: %s %s" % (method, path)})
