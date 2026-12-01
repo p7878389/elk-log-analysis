@@ -68,7 +68,11 @@ if (-not $Running) {
 } else { Write-Host "Already running PID=$($Running.ProcessId)" }
 if ($InstallStartup) {
     $Shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($Startup)
-    $Shortcut.TargetPath = Join-Path $PSHOME 'powershell.exe'
+    $Shortcut.TargetPath = if ($PSVersionTable.PSEdition -eq 'Core') {
+        Join-Path $PSHOME 'pwsh.exe'
+    } else {
+        Join-Path $PSHOME 'powershell.exe'
+    }
     $Shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $PSCommandPath
     if ($Python) { $Shortcut.Arguments += ' -Python "{0}"' -f $Python }
     $Shortcut.WorkingDirectory = $Root

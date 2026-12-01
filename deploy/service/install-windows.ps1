@@ -1,7 +1,7 @@
 ﻿# Windows：注册为开机自启的计划任务（以 SYSTEM 运行，无需登录）。在"管理员 PowerShell"中执行：
 #   powershell -ExecutionPolicy Bypass -File deploy\service\install-windows.ps1
 # 卸载：Unregister-ScheduledTask -TaskName elk-mcp -Confirm:$false
-# 说明：原生 Windows 支持全部 elk_* 工具与 code_locate；code_prepare 的后台索引需要 Docker/WSL 部署。
+# 说明：原生 Windows 支持全部 elk_* 工具与 code_locate；配置好 Git、Node.js 和 GitNexus 后，code_prepare 也可在原生 Windows 上后台建立索引。
 #       .env 中请设置 ELK_CODE_CACHE（SYSTEM 账户的 home 在 C:\Windows\System32\config\systemprofile）。
 param(
   [string]$Python = (Get-Command python -ErrorAction Stop).Source,

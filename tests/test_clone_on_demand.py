@@ -24,6 +24,24 @@ def with_url(projects):
     return projects
 
 
+class ManualClone(unittest.TestCase):
+    def test_clone_directory_name(self):
+        def clone(cmd, **kwargs):
+            pathlib.Path(cmd[-1]).mkdir()
+            return subprocess.CompletedProcess(cmd, 0)
+
+        for suffix, alias, expected in [
+                ('project.git/', None, 'project'), ('widget', None, 'widget'),
+                ('project.git', 'custom.git.git', 'custom.git')]:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as root:
+                with patch('code_core.subprocess.run', side_effect=clone):
+                    name, directory = mcp_server.code.clone_manual(
+                        {'roots': [root]}, 'https://gitlab.invalid/team/' + suffix, 'test', name=alias)
+                self.assertEqual(name, expected)
+                self.assertEqual(pathlib.Path(directory), pathlib.Path(root) / expected)
+                self.assertTrue(pathlib.Path(directory).is_dir())
+
+
 class ImmediateThread:
     """start() 时同步执行，测试里就能看到后台 clone 的结果。"""
     def __init__(self, target, args=(), **kwargs):

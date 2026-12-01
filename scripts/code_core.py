@@ -253,7 +253,10 @@ def clone_manual(cfg, url, access_token, name=None, branch=None):
     root = cfg["roots"][0] if cfg.get("roots") else ""
     if not root:
         raise core.ElkError("未配置 ELK_CODE_ROOT，无法保存 clone 的仓库")
-    repo_name = re.sub(r"[^A-Za-z0-9_.-]", "-", (name or os.path.basename(parsed.path.rstrip("/"))).removesuffix(".git"))
+    raw_name = name or os.path.basename(parsed.path.rstrip("/"))
+    if raw_name.endswith(".git"):
+        raw_name = raw_name[:-4]
+    repo_name = re.sub(r"[^A-Za-z0-9_.-]", "-", raw_name)
     if not repo_name or repo_name in (".", ".."):
         raise core.ElkError("无法从 git_url 推断仓库名，请传 repo_name")
     target = os.path.join(root, repo_name)
