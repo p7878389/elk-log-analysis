@@ -1,9 +1,10 @@
 import {showTask} from "./maintenance.js";
-import {appState, loadView, navigate, pollAfter, writeView} from "./console.js";
+import {appState, loadView, navigate, pollAfter, registerReset, writeView} from "./console.js";
 import {el, fmtBytes, toast} from "./dom.js";
 import {openOpLog} from "./logs.js";
 
 let filter = "all";
+registerReset(() => { filter = "all"; });
 
 function table(headers, rows) {
   return el("div",{className:"table-wrap"},el("table",null,
@@ -11,11 +12,15 @@ function table(headers, rows) {
     el("tbody",null,rows.map(cells=>el("tr",null,cells.map(cell=>el("td",null,cell)))))));
 }
 
-function removeTree(row) {
+function removeTree(row, btn, onError) {
   if (!window.confirm("删除缓存目录 "+row.name+"（"+fmtBytes(row.size)+"）？")) return;
+  btn.disabled = true;
   writeView("storage/worktree","DELETE",{name:row.name,version:row.version},result=>{
     toast(result.audit_warning || "已删除 "+row.name);
     loadStorage(true);
+  }, {
+    onError,
+    onSettled:() => { btn.disabled = Boolean(row.protected || row.dirty); },
   });
 }
 
@@ -28,9 +33,18 @@ export function loadStorage(force = false) {
 
 function render(snap) {
   const main = document.getElementById("main");
+  const errBox = el("div",{className:"card alert alert-error hidden"});
+  const showErr = err => {
+    errBox.replaceChildren(
+      el("div",{text:"操作失败："+err.message}),
+      el("div",null,el("button",{className:"btn",text:"刷新快照",onClick:()=>loadStorage(true)}))
+    );
+    errBox.className = "card alert alert-error stack";
+  };
   const refresh = el("button",{className:"btn",text:"刷新快照",onClick:()=>loadStorage(true)});
   main.replaceChildren(el("div",{className:"row"},el("h1",{text:"磁盘与缓存"}),refresh,
     el("button",{className:"btn",text:"预览闲置清理",onClick:()=>navigate("gc")})),
+    errBox,
     el("p",{text:[snap.collected_at, snap.refreshing ? "采集中" : "", snap.error].filter(Boolean).join(" · ")}));
   const data = snap.data;
   if (!data) return;
@@ -44,7 +58,7 @@ function render(snap) {
   main.append(volume);
   for (const [category,items] of Object.entries(data.runtime)) {
     main.append(el("details",null,el("summary",{text:category+"（"+items.length+"）"}),
-      el("pre",{text:items.join("\n") || "无"})));
+      el("pre",{className:"code-block",text:items.join("\n") || "无"})));
   }
   for (const error of data.errors) main.append(el("p",{text:error}));
   const filters = {all:"全部",expired:"超过闲置阈值",failed:"索引失败",residue:"残留目录",dirty:"有本地改动"};
@@ -54,10 +68,16 @@ function render(snap) {
   const rows = data.worktrees.filter(r=>filter==="all" || r.state===filter || r[filter]===true).map(r=>{
     const actions = el("div",{className:"flex"});
     if (r.kind!=="residue") actions.append(el("button",{className:"link-btn",text:"索引日志",onClick:()=>openOpLog("index/"+r.name+".log")}));
-    if (appState.me.user.code && r.kind !== "residue") actions.append(el("button",{className:"link-btn",text:"重建索引",onClick:()=>{
-      if (confirm("重建 "+r.name+" 的索引？")) writeView("storage/index","POST",{name:r.name,version:r.version},t=>showTask(t.id));
+    if (appState.me.user.code && r.kind !== "residue") actions.append(el("button",{className:"link-btn",text:"重建索引",onClick:e=>{
+      if (!confirm("重建 "+r.name+" 的索引？")) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      writeView("storage/index","POST",{name:r.name,version:r.version},t=>showTask(t.id),{
+        onError:showErr,
+        onSettled:()=>{ btn.disabled = false; },
+      });
     }}));
-    actions.append(el("button",{className:"link-btn",text:"删除",disabled:r.protected || r.dirty || snap.refreshing,onClick:()=>removeTree(r)}));
+    actions.append(el("button",{className:"link-btn",text:"删除",disabled:r.protected || r.dirty || snap.refreshing,onClick:e=>removeTree(r,e.currentTarget,showErr)}));
     return [r.name,kinds[r.kind],r.commit?.slice(0,12) || "—",r.state,fmtBytes(r.source_bytes),fmtBytes(r.index_bytes),
       r.idle_days.toFixed(1)+" / "+r.limit_days,r.protected ? "保护中" : "—",actions];
   });

@@ -60,7 +60,7 @@ Windows（Docker Desktop）在部署目录用 PowerShell 运行 `docker-up.ps1`�
 | 存储目录 | `ELK_REPOS_DIR`、`ELK_DATA_DIR`、`ELK_GITNEXUS_TOOLS_DIR`、`ELK_CADDY_DIR` | 默认 Docker 数据卷，写宿主机绝对路径则改用该目录，见下方「存储目录」 |
 | gitnexus 安装 | `ELK_GITNEXUS_VERSION`、`ELK_NODE_IMAGE`、`ELK_NPM_REGISTRY` | 默认即可，见下方「gitnexus」 |
 | 镜像与端口 | `ELK_IMAGE`、`ELK_HTTP_PUBLISH`、`COMPOSE_PROFILES` | 一般由 `docker-up.sh` 的 `--image` / `--load` / `--publish` / `--tls` 写入 |
-| HTTP 服务 | `ELK_HTTP_DISABLED_TOOLS`、`ELK_HTTP_ALLOWED_ORIGINS`、`ELK_HTTP_CERT` / `ELK_HTTP_KEY` | 证书等文件放在 `config/`（容器内 `/config`） |
+| HTTP 服务 | `ELK_HTTP_DISABLED_TOOLS`、`ELK_HTTP_ADMIN_UI`、`ELK_HTTP_ADMIN_ORIGIN`、`ELK_HTTP_TRUSTED_PROXIES`、`ELK_HTTP_ALLOWED_ORIGINS`、`ELK_HTTP_CERT` / `ELK_HTTP_KEY` | 控制台开关（默认 1）、写接口公开 Origin、可信反代网段；证书等文件放在 `config/`（容器内 `/config`） |
 
 也可以继续用文件：`config/envs.json`（环境；密码可直接写明文，也可写 `env:变量名` 引用 `.env` 中的值）和 `config/tokens.json`（成员 token）。两种方式同时存在时，ELK 环境以环境变量为准（`.env` 中留着 `ELK_ENVS` / `ELK_ENVIRONMENTS` 时 `envs.json` 不生效，用文件时要注释掉模板里的这几行），成员 token 合并生效。通过管理控制台新增的成员写入数据卷中的 `/data/tokens.json`，权限为 `0600`，修改后即时生效。已有 `/config/tokens.json` 与环境变量作为只读来源合并展示；只读配置可在控制台生成修改片段。
 
@@ -349,7 +349,8 @@ GitLab API ──列出令牌有权限的项目──▶ 部分 clone / fetch �
 
 ## 5. 安全要点
 
-- **必须走 HTTPS**（或只在 VPN / 内网中开放）。token 是 Bearer 凭据，明文 HTTP 下可以被嗅探。
+- **必须走 HTTPS**（或只在 VPN / 内网中开放）。token 是 Bearer 凭据，明文 HTTP 下可以被嗅探；内网通过 `ELK_HTTP_PUBLISH=8765` 直连时若开启了管理控制台，请同步评估明文风险或用 `ELK_HTTP_ADMIN_UI=0` 关闭 `/admin`。
+- **管理控制台安全边界**：`/admin` 写接口要求请求 `Origin` 精确匹配 `ELK_HTTP_ADMIN_ORIGIN`（或由 `ELK_DOMAIN` 推导的 `https://<ELK_DOMAIN>`，仅回环监听时自动放行回环地址）；非回环监听且未配置时写接口一律 403。置于反向代理后请显式配置 `ELK_HTTP_TRUSTED_PROXIES`（IP/CIDR 逗号分隔），并确保反代覆盖客户端入站 `X-Real-IP` / `X-Forwarded-For` 以保证按真实来源限流。
 - 生产环境建议在 Kibana 中**单独建一个只读账号**，并配置 `max_size`。服务端的 `prod` 开关防的是误用，不能代替 ES 侧的权限控制。
 - `.env`、`config/envs.json`、`config/tokens.json` 已加入 `.gitignore`；`.dockerignore` 保证它们不会进入构建上下文，部署包里也不含这些文件。
 - 成员离职时，删除 `ELK_HTTP_TOKENS` 中对应的项并运行 `./docker-up.sh`；用 `tokens.json` 时删除对应的行即可立即生效。

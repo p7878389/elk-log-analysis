@@ -7,7 +7,7 @@ import { loadOpLogs } from "./logs.js";
 import { loadMembers } from "./members.js";
 import { loadWorkbench } from "./workbench.js";
 import { loadStorage } from "./storage.js";
-import { loadGc, loadTasks } from "./maintenance.js";
+import { loadGc, loadTasks, resetSelectedTask } from "./maintenance.js";
 
 registerPages({ workbench: loadWorkbench, storage: loadStorage, members: loadMembers, gc: loadGc, tasks: loadTasks, overview: loadOverview, calls: loadCalls, audit: loadAdminAudit, logs: loadOpLogs });
 
@@ -42,8 +42,14 @@ function boot() {
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (btn.dataset.page === "calls") {
+        if (appState.callsFilter.from_overview && appState.callsSavedFilter) {
+          appState.callsFilter = Object.assign({}, appState.callsSavedFilter);
+          appState.callsSavedFilter = null;
+        }
         appState.callsFilter.event_id = "";
         appState.callsFilter.from_overview = false;
+      } else if (btn.dataset.page === "tasks" && appState.page === "tasks") {
+        resetSelectedTask();
       }
       navigate(btn.dataset.page);
     });

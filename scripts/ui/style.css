@@ -187,6 +187,7 @@ body {
 
 .main {
   flex: 1;
+  min-width: 0;
   padding: 20px;
   overflow-y: auto;
   display: flex;
@@ -278,9 +279,15 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
   font-size: 12px;
 }
 
+.link-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
 .field-label { font-size: 12px; font-weight: 600; }
 
-input, select {
+input, select, textarea {
   background: var(--content);
   color: var(--fg);
   border: 1px solid var(--border);
@@ -290,7 +297,20 @@ input, select {
   outline: none;
 }
 
-input:focus, select:focus { border-color: var(--primary); }
+textarea {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  resize: vertical;
+}
+
+input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+
+pre {
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+}
 
 .alert {
   padding: 8px 10px;

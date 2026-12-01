@@ -1,5 +1,6 @@
 """成员配置编辑；所有文件写入和鉴权快照更新共用 Tokens.lock。"""
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -81,7 +82,7 @@ def edit(http, actor, bearer, method, name, data):
             store = http.TOKENS
             store._load()
             fingerprint = http.sha256(bearer)
-            current = next((r for r in store.items if r["sha256"] == fingerprint), None)
+            current = next((r for r in store.items if hmac.compare_digest(r["sha256"], fingerprint)), None)
             if not current or current["name"] != actor or not current["admin"]:
                 raise RequestError(403, "管理员凭据已变更")
             doc, other = sources(http)
@@ -121,6 +122,14 @@ def edit(http, actor, bearer, method, name, data):
                     plain = "elk_" + secrets.token_urlsafe(32)
                     record.pop("token", None)
                     record["sha256"] = http.sha256(plain)
+            if method != "DELETE":
+                after = flags(record)
+                if ((method == "POST" or data.get("prod") is True or data.get("rotate") is True)
+                        and after["prod"] and not current["prod"]):
+                    raise RequestError(403, "无权授予或轮换生产环境（prod）权限")
+                if ((method == "POST" or data.get("code") is True or data.get("rotate") is True)
+                        and after["code"] and not current["code"]):
+                    raise RequestError(403, "无权授予或轮换源码（code）权限")
             if target == actor and record.get("disabled"):
                 raise RequestError(409, "不能停用自己")
             snapshot = http.token_items([r for r, _ in other] + members)

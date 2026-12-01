@@ -101,12 +101,12 @@ function renderOverview() {
     el("div", { className: "row" }, el("span", { className: "muted small", text: "仓库与 GitNexus 索引" }), snapBadge(stSnap)),
     stData
       ? el("div", { className: "kpi-val", text: stData.repo_count + " 仓库 · " + (stData.worktree_counts.fresh || 0) + " 就绪" })
-      : el("div", { className: "kpi-val muted", text: "待采集" }),
+      : el("div", { className: "kpi-val muted", text: stSnap.status === "error" ? "采集失败" : "待采集" }),
     el("div", {
       className: "muted small",
       text: stData
         ? ("构建中 " + (stData.worktree_counts.building || 0) + " · 失败 " + (stData.worktree_counts.failed || 0) + " · 残留 " + (stData.worktree_counts.residue || 0))
-        : "等待存储快照完成"
+        : (stSnap.error || "等待存储快照完成")
     })
   );
 

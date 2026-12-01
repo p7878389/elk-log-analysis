@@ -49,10 +49,11 @@ def _collect_elk_connectivity_snapshot():
                 "status": "ok", "ms": int((time.monotonic() - t0) * 1000), "detail": msg,
             })
         except Exception as e:  # noqa: BLE001
+            first_line = (str(e).splitlines() or [type(e).__name__])[0]
             items.append({
                 "env": name, "production": False, "default": name == default_env,
                 "status": "error", "ms": int((time.monotonic() - t0) * 1000),
-                "detail": diag._mask_text(str(e).splitlines()[0][:200]),
+                "detail": diag._mask_text(first_line[:200]),
             })
     return {
         "default_env": default_env,

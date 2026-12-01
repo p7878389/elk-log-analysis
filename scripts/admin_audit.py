@@ -13,7 +13,13 @@ import elk_core as core
 
 AUDIT_LOG_MAX = 10 * 1024 * 1024
 AUDIT_LOG_BACKUPS = 5
+MAX_QUERY_DAYS = 3650
+MAX_QUERY_HOURS = MAX_QUERY_DAYS * 24
 _AUDIT_LOCK = threading.Lock()
+
+
+def _open_0600(path, flags):
+    return os.open(path, flags, 0o600)
 
 
 class AuditWriteError(Exception):
@@ -82,7 +88,13 @@ def write_admin_audit(actor, action, target, ok, detail=None, diff=None, task_id
             if replay and _event_written(path, event_id):
                 return None
             _rotate_audit_file(path)
-            with open(path, "a", encoding="utf-8") as f:
+            with open(path, "a", encoding="utf-8", opener=_open_0600) as f:
+                if os.name != "nt":
+                    try:
+                        if (os.fstat(f.fileno()).st_mode & 0o777) != 0o600:
+                            os.fchmod(f.fileno(), 0o600)
+                    except OSError:
+                        pass
                 f.write(line)
                 f.flush()
                 os.fsync(f.fileno())
@@ -99,23 +111,25 @@ def write_admin_audit(actor, action, target, ok, detail=None, diff=None, task_id
 def read_admin_audit(days=30, actor=None, action=None, page=1, page_size=50, task_id=None):
     base = admin_audit_path()
     files = ["%s.%d" % (base, i) for i in range(AUDIT_LOG_BACKUPS, 0, -1)] + [base]
-    cutoff = (datetime.now() - timedelta(days=max(1, days))).strftime("%Y-%m-%dT%H:%M:%S")
+    safe_days = max(1, min(MAX_QUERY_DAYS, int(days)))
+    cutoff = (datetime.now() - timedelta(days=safe_days)).strftime("%Y-%m-%dT%H:%M:%S")
     all_recs = []
-    rotated_exists = any(os.path.exists("%s.%d" % (base, i)) for i in range(1, AUDIT_LOG_BACKUPS + 1))
-    for p in files:
-        if not os.path.exists(p):
-            continue
-        try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    try:
-                        d = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(d, dict) and d.get("ts"):
-                        all_recs.append(d)
-        except OSError:
-            continue
+    with _AUDIT_LOCK:
+        rotated_exists = any(os.path.exists("%s.%d" % (base, i)) for i in range(1, AUDIT_LOG_BACKUPS + 1))
+        for p in files:
+            if not os.path.exists(p):
+                continue
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        try:
+                            d = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(d, dict) and d.get("ts"):
+                            all_recs.append(d)
+            except OSError:
+                continue
     earliest = min((r["ts"] for r in all_recs), default=None)
     latest = max((r["ts"] for r in all_recs), default=None)
     filtered = [r for r in all_recs if r.get("ts", "") >= cutoff]
@@ -171,12 +185,15 @@ def query_call_logs(days=7, hours=None, since=None, until=None, user=None, tool=
     until_dt = _parse_iso(until) if until else now
     if until_dt is None:
         until_dt = now
-    if since:
-        since_dt = _parse_iso(since) or (until_dt - timedelta(days=7))
-    elif hours is not None:
-        since_dt = until_dt - timedelta(hours=max(1, hours))
-    else:
-        since_dt = until_dt - timedelta(days=max(1, days))
+    try:
+        if since:
+            since_dt = _parse_iso(since) or (until_dt - timedelta(days=7))
+        elif hours is not None:
+            since_dt = until_dt - timedelta(hours=max(1, min(MAX_QUERY_HOURS, int(hours))))
+        else:
+            since_dt = until_dt - timedelta(days=max(1, min(MAX_QUERY_DAYS, int(days))))
+    except OverflowError:
+        since_dt = datetime.min
     since_str = since_dt.strftime("%Y-%m-%dT%H:%M:%S")
     until_str = until_dt.strftime("%Y-%m-%dT%H:%M:%S")
 

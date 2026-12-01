@@ -33,6 +33,7 @@ import http.client
 import json
 import os
 import secrets
+import socket
 import ssl
 import subprocess
 import sys
@@ -138,7 +139,8 @@ ANONYMOUS = {"name": "anonymous", "prod": True, "admin": True, "code": True}
 
 
 def log(msg):
-    sys.stderr.write("[%s] %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg))
+    safe = str(msg).replace("\r", "\\r").replace("\n", "\\n")
+    sys.stderr.write("[%s] %s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), safe))
     sys.stderr.flush()
 
 
@@ -283,6 +285,7 @@ class ProxyAuditResult:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "elk-mcp"
+    timeout = 30
 
     def log_message(self, fmt, *args):  # 访问日志由 process 按工具调用输出，这里静默
         pass
@@ -291,8 +294,11 @@ class Handler(BaseHTTPRequestHandler):
         data = b"" if body is None else (body if isinstance(body, bytes) else
                                          json.dumps(body, ensure_ascii=False).encode("utf-8"))
         self.send_response(code)
-        for k, v in (headers or {}).items():
+        hdrs = headers or {}
+        for k, v in hdrs.items():
             self.send_header(k, v)
+        if self.close_connection and not any(k.lower() == "connection" for k in hdrs):
+            self.send_header("Connection", "close")
         if data:
             self.send_header("Content-Type", ctype + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
@@ -305,9 +311,9 @@ class Handler(BaseHTTPRequestHandler):
                    headers=headers)
 
     def _client(self):
-        return (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
+        return admin_api.client_ip(self)
 
-    def _auth(self):
+    def _auth(self, close_on_err=False):
         """返回成员信息；失败时已发送 401 并返回 None。"""
         if NO_AUTH:
             return ANONYMOUS
@@ -315,15 +321,19 @@ class Handler(BaseHTTPRequestHandler):
         token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
         user = TOKENS.lookup(token) if token else None
         if not user:
+            if close_on_err:
+                self.close_connection = True
             log("鉴权失败 from %s" % self._client())
             self._error(401, "未授权：请在 Authorization 头中携带 Bearer token",
                         {"WWW-Authenticate": 'Bearer realm="elk-mcp"'})
         return user
 
-    def _origin_ok(self):
+    def _origin_ok(self, close_on_err=False):
         origin = self.headers.get("Origin")
         if not origin or origin.rstrip("/") in ORIGINS:
             return True
+        if close_on_err:
+            self.close_connection = True
         self._error(403, "Origin 不被允许: %s" % origin)
         return False
 
@@ -338,14 +348,19 @@ class Handler(BaseHTTPRequestHandler):
         p = self.path.split("?", 1)[0]
         return ADMIN_UI and (p == "/api/admin" or p.startswith("/api/admin/"))
 
-    def _read_body(self):
-        """先读完请求体再做任何拒绝：keep-alive 下未读的请求体会被当成下一个请求解析。返回 (body, ok)。"""
+    def _parse_body_length(self):
+        """仅检查帧头（不阻塞读体）：拒绝 Transfer-Encoding、重复/非法 Content-Length 与超限请求体。返回 (length, ok)。"""
         if self.headers.get("Transfer-Encoding"):
             self.close_connection = True
             self._error(400, "Transfer-Encoding 不受支持，请发送 Content-Length")
             return None, False
+        cl_values = self.headers.get_all("Content-Length") or []
+        if len(cl_values) > 1:
+            self.close_connection = True
+            self._error(400, "重复的 Content-Length 头")
+            return None, False
         try:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = int(cl_values[0]) if cl_values else 0
             if length < 0:
                 raise ValueError()
         except ValueError:
@@ -356,30 +371,74 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._error(413, "请求体过大")
             return None, False
-        return (self.rfile.read(length) if length > 0 else b""), True
+        return length, True
 
-    def _proxy_gitnexus(self, body=b""):
+    def _read_body_bytes(self, length):
+        """按已校验的 Content-Length 读取请求体，超时或不完整时断开连接并返回 (None, False)。"""
+        if length <= 0:
+            return b"", True
+        try:
+            data = self.rfile.read(length)
+        except (socket.timeout, TimeoutError):
+            self.close_connection = True
+            try:
+                self._error(408, "请求体读取超时")
+            except OSError:
+                pass
+            return None, False
+        if len(data) < length:
+            self.close_connection = True
+            try:
+                self._error(400, "请求体不完整")
+            except OSError:
+                pass
+            return None, False
+        return data, True
+
+    def _read_body(self):
+        """校验帧头并读取请求体。返回 (body, ok)。"""
+        length, ok = self._parse_body_length()
+        if not ok:
+            return None, False
+        return self._read_body_bytes(length)
+
+    def _proxy_gitnexus(self, body=b"", body_reader=None):
         """以成员 token 鉴权后，把请求转发给本机托管的 gitnexus MCP（换成内部 token）；SSE/分块响应边读边转发。"""
-        if not self._origin_ok():
+        has_unread = body_reader is not None
+        if not self._origin_ok(close_on_err=has_unread):
             return
-        user = self._auth()
+        user = self._auth(close_on_err=has_unread)
         if not user:
             return
         who = user.get("name") if user.get("name") != "anonymous" else ""
         if not user["code"]:
+            if has_unread:
+                self.close_connection = True
             if who:
                 mcp.diag.log_call("gitnexus:proxy", {}, False, 0,
                                   err="当前成员没有源码查看权限", user=who, include_refs=False)
             return self._error(403, "当前成员没有源码查看权限")
+        if body_reader is not None:
+            body, ok = body_reader()
+            if not ok:
+                return
         gn_tool, gn_args, start = None, {}, time.time()
+        req = None
         if body:
             try:
                 req = json.loads(body.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 req = None
+            if isinstance(req, list):
+                return self._send(400, mcp.reply(None, error={"code": -32600, "message": "GitNexus 代理不支持 JSON-RPC 批量请求"}))
             if isinstance(req, dict) and req.get("method") == "tools/call":
-                params = req.get("params") or {}
+                raw_params = req.get("params")
+                if raw_params is not None and not isinstance(raw_params, dict):
+                    return self._send(400, mcp.reply(req.get("id"), error={"code": -32602, "message": "Invalid params"}))
+                params = raw_params or {}
                 gn_tool = params.get("name")
+                if not isinstance(gn_tool, str) or not gn_tool:
+                    return self._send(400, mcp.reply(req.get("id"), error={"code": -32602, "message": "Invalid params"}))
                 gn_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
                 log("%s gitnexus:%s" % (user["name"], gn_tool))
                 if gn_tool in GN_BLOCKED:
@@ -469,36 +528,59 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         if self._is_admin_api():
-            body, ok = self._read_body()
-            if ok:
-                return admin_api.handle_api(self, sys.modules[__name__], "DELETE", self.path, body)
-            return
+            length, ok = self._parse_body_length()
+            if not ok:
+                return
+            reader = (lambda: self._read_body_bytes(length)) if length > 0 else None
+            return admin_api.handle_api(self, sys.modules[__name__], "DELETE", self.path, body_reader=reader)
         if self._is_gitnexus():
-            return self._proxy_gitnexus()
+            length, ok = self._parse_body_length()
+            if not ok:
+                return
+            reader = (lambda: self._read_body_bytes(length)) if length > 0 else None
+            return self._proxy_gitnexus(body_reader=reader)
+        if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length"):
+            self.close_connection = True
         self._send(405, headers={"Allow": "POST"})  # elk MCP 无状态，没有会话可结束
 
     def do_PATCH(self):
-        body, ok = self._read_body()
+        if not self._is_admin_api():
+            if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length"):
+                self.close_connection = True
+            return self._send(405, headers={"Allow": "POST"})
+        length, ok = self._parse_body_length()
         if not ok:
             return
-        if self._is_admin_api():
-            return admin_api.handle_api(self, sys.modules[__name__], "PATCH", self.path, body)
-        self._send(405, headers={"Allow": "POST"})
+        reader = (lambda: self._read_body_bytes(length)) if length > 0 else None
+        return admin_api.handle_api(self, sys.modules[__name__], "PATCH", self.path, body_reader=reader)
 
     def do_POST(self):
-        body, ok = self._read_body()
+        if self._is_admin_api():
+            length, ok = self._parse_body_length()
+            if not ok:
+                return
+            reader = (lambda: self._read_body_bytes(length)) if length > 0 else None
+            return admin_api.handle_api(self, sys.modules[__name__], "POST", self.path, body_reader=reader)
+        if self._is_gitnexus():
+            length, ok = self._parse_body_length()
+            if not ok:
+                return
+            reader = (lambda: self._read_body_bytes(length)) if length > 0 else None
+            return self._proxy_gitnexus(body_reader=reader)
+        if self.path.split("?")[0] != PATH:
+            if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length"):
+                self.close_connection = True
+            return self._send(404)
+        length, ok = self._parse_body_length()
         if not ok:
             return
-        if self._is_admin_api():
-            return admin_api.handle_api(self, sys.modules[__name__], "POST", self.path, body)
-        if self._is_gitnexus():
-            return self._proxy_gitnexus(body)
-        if self.path.split("?")[0] != PATH:
-            return self._send(404)
-        if not self._origin_ok():
+        if not self._origin_ok(close_on_err=length > 0):
             return
-        user = self._auth()
+        user = self._auth(close_on_err=length > 0)
         if not user:
+            return
+        body, ok = self._read_body_bytes(length)
+        if not ok:
             return
         if not body:
             return self._error(400, "请求体为空")

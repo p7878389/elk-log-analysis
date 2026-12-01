@@ -1,6 +1,7 @@
 """第二批维护接口。由管理路由完成身份和同源检查后调用。"""
 import json
 import sqlite3
+import subprocess
 import time
 import urllib.parse
 
@@ -79,8 +80,14 @@ def dispatch(http, user, bearer, method, path, body):
             target, run = admin_gc.confirmed(actor,data)
             return 202, admin_tasks.submit("gc",target,actor,run)
         if path == "/repos/sync" and method == "POST":
+            if not user.get("code"):
+                raise RequestError(403, "需要源码权限")
+            if "code_repos" in http.DISABLED:
+                raise RequestError(403, "工具 code_repos 已在服务端禁用")
             return 202, admin_tasks.submit("repo_sync",{},actor,sync_repositories)
         if path == "/doctor" and method == "POST":
+            if "elk_doctor" in http.DISABLED:
+                raise RequestError(403, "工具 elk_doctor 已在服务端禁用")
             allowed = {"connectivity", "fix", "confirm_production", "days"}
             if set(data) - allowed or any(type(v) is not bool for k,v in data.items() if k != "days"):
                 raise RequestError(400,"诊断参数无效")
@@ -106,5 +113,5 @@ def dispatch(http, user, bearer, method, path, body):
         return 503, {"error":"无法写入管理审计，操作已拒绝"}
     except (json.JSONDecodeError, UnicodeError):
         return 400, {"error":"无效 JSON"}
-    except (OSError, sqlite3.Error, core.ElkError, ValueError, KeyError, TypeError):
+    except (OSError, sqlite3.Error, core.ElkError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return 503, {"error":"维护数据无法读取或保存"}

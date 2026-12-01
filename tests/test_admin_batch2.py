@@ -1,5 +1,7 @@
 import json
 import os
+import pathlib
+import sys
 import time
 import threading
 import sqlite3
@@ -8,6 +10,8 @@ from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import test_admin_batch1 as batch1
 import admin_audit
 import admin_gc

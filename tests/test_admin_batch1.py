@@ -17,8 +17,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import admin_api
 import admin_audit
 import admin_auth
+import admin_gc
 import admin_logs
 import admin_overview
+import admin_tasks
 import diag
 import mcp_http as http
 
@@ -71,7 +73,10 @@ class AdminBatch1Tests(unittest.TestCase):
             p.start()
 
         admin_auth.RATE_LIMITER.reset()
+        admin_auth.FORBIDDEN_WRITE_LIMITER.reset()
         admin_api.SNAPSHOTS.reset()
+        with admin_gc._lock:
+            admin_gc._previews.clear()
 
         self.server = http.HTTPServer(("127.0.0.1", 0), http.Handler)
         self.port = self.server.server_address[1]
@@ -82,9 +87,21 @@ class AdminBatch1Tests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=3)
+        for pool in list(admin_tasks._workers.values()):
+            try:
+                pool.submit(lambda: None).result(timeout=3)
+            except Exception:
+                pass
+        with admin_tasks._lock:
+            admin_tasks._initialized.clear()
+            admin_tasks._pending_finishes.clear()
+            admin_tasks._last_prune.clear()
+        with admin_gc._lock:
+            admin_gc._previews.clear()
         for p in (self.host_patch, self.admin_ui_patch, self.no_auth_patch, self.tokens_file_patch, self.tokens_patch, self.env_patch):
             p.stop()
         admin_auth.RATE_LIMITER.reset()
+        admin_auth.FORBIDDEN_WRITE_LIMITER.reset()
         admin_api.SNAPSHOTS.reset()
         self.tmp.cleanup()
 
@@ -351,6 +368,11 @@ class AdminBatch1Tests(unittest.TestCase):
             self.assertTrue(started.wait(timeout=1))
             self.assertEqual(calls["storage"], 1)
             release.set()
+            for _ in range(100):
+                if not admin_api.SNAPSHOTS._slots["storage"]["refreshing"]:
+                    break
+                time.sleep(0.01)
+            self.assertFalse(admin_api.SNAPSHOTS._slots["storage"]["refreshing"])
 
     def test_elk_connectivity_never_probes_production(self):
         probed = []
@@ -386,9 +408,12 @@ class AdminBatch1Tests(unittest.TestCase):
                 st, headers, js = self.req("GET", "/admin/" + module.name)
                 self.assertEqual(st, 200)
                 self.assertIn("javascript", headers["Content-Type"])
-                self.assertNotIn("innerHTML", js.decode("utf-8"))
+                js_text = js.decode("utf-8")
+                for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
+                    self.assertNotIn(forbidden, js_text)
 
         self.assertEqual(self.req("GET", "/admin/../mcp_http.py")[0], 404)
+        self.assertEqual(self.req("GET", "/admin/%2e%2e/mcp_http.py")[0], 404)
 
 
 if __name__ == "__main__":

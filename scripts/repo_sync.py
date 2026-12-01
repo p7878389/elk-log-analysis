@@ -382,16 +382,23 @@ def _run_index(ccfg, wt, name, sha, timeout):
     """同步地建索引（逐个进行，避免几十个仓库同时建索引压垮机器）；登记任务文件，期间 code_prepare 会看到“构建中”。"""
     log = os.path.join(code._cache_dir(ccfg, "index"), name + ".log")
     with open(log, "w", encoding="utf-8") as out:
-        proc = subprocess.Popen(code.gitnexus_argv(ccfg, "analyze", "--index-only", "--name", name, wt), cwd=wt,
-                                env=code._gitnexus_env(ccfg), stdout=out, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL)
-        with open(code._index_file(ccfg, name), "w", encoding="utf-8") as f:
-            json.dump({"pid": proc.pid, "commit": sha, "log": log,
-                       "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, f)
+        with code._Lock(ccfg, "wt-" + name):
+            if not os.path.isdir(wt) or not os.path.exists(os.path.join(wt, ".git")):
+                return "工作树已不存在"
+            if code.index_state(ccfg, wt, name)["state"] == "building":
+                return None
+            proc = subprocess.Popen(code.gitnexus_argv(ccfg, "analyze", "--index-only", "--name", name, wt), cwd=wt,
+                                    env=code._gitnexus_env(ccfg), stdout=out, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL)
+            code._write_json_atomic(code._index_file(ccfg, name), {
+                "pid": proc.pid, "commit": sha, "log": log,
+                "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            })
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
             return "超时（%ds）" % timeout
     return None if code._log_succeeded(log) else "失败，见 %s" % log
 

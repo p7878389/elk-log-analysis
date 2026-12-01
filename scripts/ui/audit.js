@@ -40,9 +40,25 @@ function renderAdminAudit() {
     Object.assign(filter,{actor:actor.value.trim(),action:action.value.trim(),days:Number(days.value),page:1});
     loadAdminAudit();
   }},actor,action,days,el("button",{className:"btn",text:"筛选",type:"submit"}));
-  const pages = Math.max(1,Math.ceil(data.total/data.page_size));
-  const turn = (text,offset) => el("button",{className:"btn",text,disabled:filter.page+offset<1 || filter.page+offset>pages,
-    onClick:()=>{filter.page+=offset;loadAdminAudit();}});
+  const pages = Math.max(1, Math.ceil((data.total || 0) / (data.page_size || 50)));
+  const prevBtn = el("button", {
+    className: "btn",
+    text: "上一页",
+    disabled: filter.page <= 1,
+    onClick: () => {
+      filter.page = Math.max(1, Math.min(pages, filter.page - 1));
+      loadAdminAudit();
+    },
+  });
+  const nextBtn = el("button", {
+    className: "btn",
+    text: "下一页",
+    disabled: filter.page >= pages,
+    onClick: () => {
+      filter.page = Math.min(pages, filter.page + 1);
+      loadAdminAudit();
+    },
+  });
   main.replaceChildren(
     el("div", { className: "row" },
       el("div", null,
@@ -51,6 +67,7 @@ function renderAdminAudit() {
       ),
       appState.auditFilter.task_id ? el("button", {className:"btn",text:"解除任务筛选",onClick:()=>{
         delete appState.auditFilter.task_id;
+        appState.auditFilter.page = 1;
         loadAdminAudit();
       }}) : null,
       el("button", { className: "btn", text: "刷新", onClick: () => loadAdminAudit() })
@@ -73,6 +90,6 @@ function renderAdminAudit() {
           ))
         : el("div", { className: "muted small", text: "暂无匹配的管理变更记录。" })
     ),
-    el("div",{className:"flex"},turn("上一页",-1),el("span",{text:"第 "+filter.page+" / "+pages+" 页"}),turn("下一页",1))
+    el("div",{className:"flex"},prevBtn,el("span",{text:"第 "+filter.page+" / "+pages+" 页"}),nextBtn)
   );
 }

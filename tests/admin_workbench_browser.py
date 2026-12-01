@@ -34,64 +34,66 @@ try:
          patch.object(batch3.fixture.admin_overview.core,"op_ping",return_value="ok"), \
          patch.object(batch3.fixture.admin_overview.core,"follow_related",return_value=[]), sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome",headless=True)
-        page = browser.new_page()
-        errors = []
-        page.on("pageerror",lambda e:errors.append(str(e)))
-        page.goto("http://127.0.0.1:%d/admin" % case.port)
-        page.locator("#token-input").fill(case.admin_token)
-        page.locator("#login-btn").click()
-        page.get_by_text("查看调用 →",exact=True).first.click()
-        event = page.get_by_text("已定位事件:",exact=False).inner_text()
-        page.get_by_text("追踪业务日志",exact=True).click()
-        expect(page.get_by_label("Trace ID")).to_have_value("trace-ui-018")
-        page.get_by_role("button",name="执行",exact=True).click()
-        expect(page.get_by_text("订单 138****5678",exact=True)).to_be_visible()
-        page.get_by_text("定位此行源码",exact=True).click()
-        expect(page.get_by_label("异常堆栈")).to_have_value(hit["_source"]["stack_trace"])
-        page.get_by_role("button",name="执行",exact=True).click()
-        expect(page.get_by_text("class App",exact=False).last).to_be_visible()
-        page.get_by_text("为此提交准备索引",exact=True).click()
-        expect(page.get_by_text("prepare · 成功 · martin",exact=True)).to_be_visible(timeout=60000)
-        expect(page.get_by_text(sha,exact=False).last).to_be_visible()
-        page.once("dialog",lambda dialog:dialog.accept())
-        page.get_by_text("重建此索引",exact=True).click()
-        expect(page.get_by_text("index · 成功 · martin",exact=True)).to_be_visible(timeout=60000)
-        page.get_by_text("返回原调用列表",exact=True).click()
-        expect(page.get_by_text(event,exact=True)).to_be_visible()
-        page.get_by_text("近 30 天",exact=True).click()
-        old = page.locator("tr").filter(has_text="historical fixture").first
-        old.get_by_text("详情",exact=True).click()
-        old.get_by_text("追踪业务日志",exact=True).click()
-        expect(page.get_by_text("时间范围根据审计时间前后各 15 分钟估算，可修改。")).to_be_visible()
-        page.get_by_role("button",name="执行",exact=True).click()
-        expect(page.get_by_text("订单 138****5678",exact=True)).to_be_visible()
-        sent = search.call_args.args[1]
-        for k,minutes in (("since",-15),("until",15)):
-            assert datetime.fromisoformat(sent[k].replace("Z","+00:00")) == stamp.astimezone(timezone.utc)+timedelta(minutes=minutes)
-        page.locator('[data-page="tasks"]').click()
-        with patch.object(batch3.code,"gitnexus_argv",return_value=[sys.executable,"-c","print('browser index failure');raise SystemExit(1)"]):
-            page.once("dialog",lambda dialog: dialog.accept())
-            page.get_by_text("重建此索引",exact=True).click()
-            expect(page.get_by_text("index · 失败 · martin",exact=True)).to_be_visible(timeout=15000)
-            page.get_by_text("查看索引日志",exact=True).click()
-            expect(page.locator("pre").filter(has_text="browser index failure")).to_be_visible()
-        with patch.dict(os.environ,{"ELK_GITLAB_URL":"https://git.test"}), \
-             patch.object(batch3.code,"clone_manual",return_value=("orders","fixture")) as clone:
-            with patch.object(batch3.code,"resolve_commit",side_effect=RuntimeError("fixture prepare failure")):
-                _, item = case.post("repos/clone",{"env":"test","git_url":"https://git.test/g/orders.git",
-                                                   "access_token":"test-secret","index":False})
-                assert case.wait_job(item["id"])["status"]=="failed"
-            page.locator('[data-page="tasks"]').click()
-            page.get_by_text("全部任务",exact=True).click()
-            page.get_by_text("clone · 失败 · martin · "+item["id"],exact=True).click()
-            page.get_by_text("继续准备工作树",exact=True).click()
-            expect(page.get_by_label("仓库",exact=True)).to_have_value("orders")
-            expect(page.get_by_label("临时 Token",exact=True)).to_have_count(0)
+        try:
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror",lambda e:errors.append(str(e)))
+            page.goto("http://127.0.0.1:%d/admin" % case.port)
+            page.locator("#token-input").fill(case.admin_token)
+            page.locator("#login-btn").click()
+            page.get_by_text("查看调用 →",exact=True).first.click()
+            event = page.get_by_text("已定位事件:",exact=False).inner_text()
+            page.get_by_text("追踪业务日志",exact=True).click()
+            expect(page.get_by_label("Trace ID")).to_have_value("trace-ui-018")
             page.get_by_role("button",name="执行",exact=True).click()
-            expect(page.get_by_text("prepare · 成功 · martin",exact=True)).to_be_visible()
-            clone.assert_called_once()
-        assert not errors,errors
-        browser.close()
+            expect(page.get_by_text("订单 138****5678",exact=True)).to_be_visible()
+            page.get_by_text("定位此行源码",exact=True).click()
+            expect(page.get_by_label("异常堆栈")).to_have_value(hit["_source"]["stack_trace"])
+            page.get_by_role("button",name="执行",exact=True).click()
+            expect(page.get_by_text("class App",exact=False).last).to_be_visible()
+            page.get_by_text("为此提交准备索引",exact=True).click()
+            expect(page.get_by_text("prepare · 成功 · martin",exact=True)).to_be_visible(timeout=60000)
+            expect(page.get_by_text(sha,exact=False).last).to_be_visible()
+            page.once("dialog",lambda dialog:dialog.accept())
+            page.get_by_text("重建此索引",exact=True).click()
+            expect(page.get_by_text("index · 成功 · martin",exact=True)).to_be_visible(timeout=60000)
+            page.get_by_text("返回原调用列表",exact=True).click()
+            expect(page.get_by_text(event,exact=True)).to_be_visible()
+            page.get_by_text("近 30 天",exact=True).click()
+            old = page.locator("tr").filter(has_text="historical fixture").first
+            old.get_by_text("详情",exact=True).click()
+            old.get_by_text("追踪业务日志",exact=True).click()
+            expect(page.get_by_text("时间范围根据审计时间前后各 15 分钟估算，可修改。")).to_be_visible()
+            page.get_by_role("button",name="执行",exact=True).click()
+            expect(page.get_by_text("订单 138****5678",exact=True)).to_be_visible()
+            sent = search.call_args.args[1]
+            for k,minutes in (("since",-15),("until",15)):
+                assert datetime.fromisoformat(sent[k].replace("Z","+00:00")) == stamp.astimezone(timezone.utc)+timedelta(minutes=minutes)
+            page.locator('[data-page="tasks"]').click()
+            with patch.object(batch3.code,"gitnexus_argv",return_value=[sys.executable,"-c","print('browser index failure');raise SystemExit(1)"]):
+                page.once("dialog",lambda dialog: dialog.accept())
+                page.get_by_text("重建此索引",exact=True).click()
+                expect(page.get_by_text("index · 失败 · martin",exact=True)).to_be_visible(timeout=15000)
+                page.get_by_text("查看索引日志",exact=True).click()
+                expect(page.locator("pre").filter(has_text="browser index failure")).to_be_visible()
+            with patch.dict(os.environ,{"ELK_GITLAB_URL":"https://git.test"}), \
+                 patch.object(batch3.code,"clone_manual",return_value=("orders","fixture")) as clone:
+                with patch.object(batch3.code,"resolve_commit",side_effect=RuntimeError("fixture prepare failure")):
+                    _, item = case.post("repos/clone",{"env":"test","git_url":"https://git.test/g/orders.git",
+                                                       "access_token":"test-secret","index":False})
+                    assert case.wait_job(item["id"])["status"]=="failed"
+                page.locator('[data-page="tasks"]').click()
+                page.get_by_text("全部任务",exact=True).click()
+                page.get_by_text("clone · 失败 · martin · "+item["id"],exact=True).click()
+                page.get_by_text("继续准备工作树",exact=True).click()
+                expect(page.get_by_label("仓库",exact=True)).to_have_value("orders")
+                expect(page.get_by_label("临时 Token",exact=True)).to_have_count(0)
+                page.get_by_role("button",name="执行",exact=True).click()
+                expect(page.get_by_text("prepare · 成功 · martin",exact=True)).to_be_visible()
+                clone.assert_called_once()
+            assert not errors,errors
+        finally:
+            browser.close()
 finally:
     case.doCleanups()
     case.tearDown()

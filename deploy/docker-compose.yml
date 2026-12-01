@@ -91,7 +91,8 @@ services:
     image: caddy:2
     restart: unless-stopped
     logging: *logging
-    env_file: .env
+    environment:
+      ELK_DOMAIN: ${ELK_DOMAIN:-}
     ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro

@@ -2,12 +2,8 @@ import { el, pill } from "./dom.js";
 
 export const TOKEN_KEY = "elk_admin_bearer_token";
 
-export const appState = {
-  token: "",
-  me: null,
-  page: "overview",
-  overview: null,
-  callsFilter: {
+function defaultCallsFilter() {
+  return {
     days: 7,
     hours: null,
     user: "",
@@ -19,10 +15,23 @@ export const appState = {
     page: 1,
     page_size: 50,
     from_overview: false,
-  },
+  };
+}
+
+function defaultAuditFilter() {
+  return { days: 30, actor: "", action: "", page: 1 };
+}
+
+export const appState = {
+  token: "",
+  me: null,
+  page: "overview",
+  overview: null,
+  investigation: null,
+  callsFilter: defaultCallsFilter(),
   callsSavedFilter: null,
   callsData: null,
-  auditFilter: { days: 30, actor: "", action: "", page: 1 },
+  auditFilter: defaultAuditFilter(),
   auditData: null,
   logFiles: [],
   selectedLog: "sync.log",
@@ -33,6 +42,18 @@ export const appState = {
 };
 
 let viewRequest = 0;
+const resetHooks = [];
+
+export function registerReset(fn) {
+  resetHooks.push(fn);
+}
+
+function extractErrorMessage(data, status) {
+  const raw = data && data.error;
+  if (typeof raw === "string" && raw) return raw;
+  if (raw && typeof raw.message === "string" && raw.message) return raw.message;
+  return "HTTP " + status;
+}
 
 async function apiFetch(path, options, requestId) {
   const opts = Object.assign({ method: "GET", headers: {} }, options || {});
@@ -45,7 +66,7 @@ async function apiFetch(path, options, requestId) {
     data = { error: "服务端返回非 JSON 响应（HTTP " + resp.status + "）" };
   }
   if (!resp.ok) {
-    const err = new Error((data && data.error) || ("HTTP " + resp.status));
+    const err = new Error(extractErrorMessage(data, resp.status));
     err.status = resp.status;
     err.data = data;
     if (resp.status === 401 && (requestId === undefined || requestId === viewRequest)) {
@@ -70,11 +91,34 @@ export function showLogin(errMsg) {
 }
 
 export function logout(reason) {
-  appState.investigation = null;
   ++viewRequest;
+  stopPolling();
   appState.token = "";
   appState.me = null;
+  appState.page = "overview";
+  appState.overview = null;
+  appState.investigation = null;
+  appState.callsFilter = defaultCallsFilter();
+  appState.callsSavedFilter = null;
+  appState.callsData = null;
+  appState.auditFilter = defaultAuditFilter();
+  appState.auditData = null;
+  appState.logFiles = [];
+  appState.selectedLog = "sync.log";
+  appState.logLines = 200;
+  appState.logGrep = "";
+  appState.logAutoRefresh = false;
+  appState.logData = null;
   sessionStorage.removeItem(TOKEN_KEY);
+  const tokenInput = document.getElementById("token-input");
+  if (tokenInput) tokenInput.value = "";
+  const callsBadge = document.getElementById("nav-calls-badge");
+  if (callsBadge) callsBadge.textContent = "";
+  const topUser = document.getElementById("top-user");
+  if (topUser) topUser.textContent = "";
+  const topPerms = document.getElementById("top-perms");
+  if (topPerms) topPerms.replaceChildren();
+  for (const fn of resetHooks) fn();
   document.getElementById("main").replaceChildren();
   showLogin(reason || "");
 }
@@ -98,7 +142,7 @@ export function pollAfter(delay, callback) {
   }, delay);
 }
 
-export async function loadView(path, failureMessage, onSuccess, onSettled, options) {
+export async function loadView(path, failureMessage, onSuccess, onSettled, options, onError) {
   stopPolling();
   const requestId = ++viewRequest;
   try {
@@ -106,14 +150,32 @@ export async function loadView(path, failureMessage, onSuccess, onSettled, optio
     if (requestId === viewRequest) await onSuccess(data);
   } catch (error) {
     if (requestId === viewRequest && error.status !== 401) {
-      const message = el("div", {className: "card alert alert-error", text: failureMessage + error.message});
-      if (error.status === 409 && appState.page === "members") {
-        message.append(el("button", {className:"btn", text:"刷新成员列表", onClick:()=>navigate("members")}));
+      if (onError) {
+        onError(error);
+      } else {
+        const message = el("div", { className: "card alert alert-error", text: failureMessage + error.message });
+        if (error.status === 409 && appState.page === "members") {
+          message.append(el("button", { className: "btn", text: "刷新成员列表", onClick: () => navigate("members") }));
+        }
+        document.getElementById("main").replaceChildren(message);
       }
-      document.getElementById("main").replaceChildren(message);
     }
   } finally {
     if (requestId === viewRequest && onSettled) onSettled();
+  }
+}
+
+export async function refreshMe() {
+  try {
+    const me = await apiFetch("/api/admin/me");
+    appState.me = me;
+    renderShellHeader();
+    return me;
+  } catch (error) {
+    if (error.status === 403) {
+      logout(error.message || "管理员权限已撤销，请重新登录");
+    }
+    return null;
   }
 }
 
@@ -128,6 +190,8 @@ export async function verifyAndEnter(token) {
     const me = await apiFetch("/api/admin/me");
     appState.me = me;
     sessionStorage.setItem(TOKEN_KEY, appState.token);
+    const tokenInput = document.getElementById("token-input");
+    if (tokenInput) tokenInput.value = "";
     renderShellHeader();
     document.getElementById("login-view").classList.add("hidden");
     document.getElementById("app-shell").classList.remove("hidden");
@@ -155,8 +219,13 @@ function renderShellHeader() {
   if (me.user.code) perms.append(pill("code", "success"));
 
   const banner = document.getElementById("origin-banner");
+  const allowedOrigins = Array.isArray(me.write_origins) ? me.write_origins : [];
+  const originMismatch = Boolean(me.write_enabled && allowedOrigins.length && !allowedOrigins.includes(window.location.origin));
   if (!me.write_enabled && me.write_hint) {
     banner.textContent = "只读模式提示：" + me.write_hint;
+    banner.classList.remove("hidden");
+  } else if (originMismatch) {
+    banner.textContent = "只读模式提示：当前访问 Origin（" + window.location.origin + "）不在允许的写操作 Origin（" + allowedOrigins.join(", ") + "）中，管理写接口将返回 403。";
     banner.classList.remove("hidden");
   } else {
     banner.classList.add("hidden");
@@ -175,8 +244,9 @@ export function navigate(page) {
   loaders[page]();
 }
 
-export function writeView(path, method, data, onSuccess) {
-  return loadView("/api/admin/" + path, "操作失败：", onSuccess, null, {
-    method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
-  });
+export function writeView(path, method, data, onSuccess, hooks) {
+  const { onError, onSettled } = hooks || {};
+  return loadView("/api/admin/" + path, "操作失败：", onSuccess, onSettled || null, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
+  }, onError || null);
 }

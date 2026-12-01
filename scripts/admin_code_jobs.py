@@ -25,7 +25,7 @@ def ref_options(data):
     if "commit" in data and not re.fullmatch(r"[0-9a-fA-F]{7,64}",data["commit"]):
         raise RequestError(400,"commit 必须是提交哈希")
     if "branch" in data and (not data["branch"] or data["branch"].startswith("-") or
-                            not re.fullmatch(r"[\w./-]+", data["branch"]) or ".." in data["branch"]):
+                            not re.fullmatch(r"[A-Za-z0-9_./-]+", data["branch"]) or ".." in data["branch"]):
         raise RequestError(400,"分支名无效")
 
 
@@ -35,6 +35,8 @@ def checkpoint(cfg, path, name, commit, pid):
 
 def observe(job):
     cfg = {"cache":job["cache"]}
+    max_wait = runner.index_timeout(job) + 120
+    deadline = time.monotonic() + max_wait
     if job.get("run_id"):
         metadata = runner.run_path(cfg["cache"], job["run_id"], ".json")
         while True:
@@ -48,6 +50,8 @@ def observe(job):
                     return {"name":job["name"], "commit":job["commit"], "log":"index/runs/"+job["run_id"]+".log"}
                 if not code.index_job_active(state):
                     raise RuntimeError("索引未完成，请查看本次构建日志")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("索引观察超时（%ds），请查看本次构建日志" % max_wait)
             time.sleep(.25)
     # 只认本次提交对应的构建记录。日志文件名会在下一次构建时复用。
     while True:
@@ -61,6 +65,8 @@ def observe(job):
                 if state["indexed_commit"] != job["commit"] or not code._log_succeeded(run["log"],run.get("start_offset",0)):
                     raise RuntimeError("索引未成功完成，请查看索引日志")
                 return {"name":job["name"],"commit":job["commit"],"log":"index/"+job["name"]+".log"}
+        if time.monotonic() >= deadline:
+            raise RuntimeError("索引观察超时（%ds），请查看索引日志" % max_wait)
         time.sleep(1)
 
 
@@ -76,19 +82,29 @@ def build_index(cfg, name, save, commit=None, version=None, force=False):
         if commit and commit != actual:
             raise RequestError(409, "工作树提交已变更，请重新定位")
         state = code.index_state(cfg, wt, name)
+        if state["state"] == "unknown":
+            raise RequestError(409, "索引状态文件异常，请稍后重试")
         if state["state"] == "fresh" and not force:
             return {"name":name, "commit":actual}
         if state["state"] == "building":
-            with open(code._index_file(cfg, name), encoding="utf-8") as f:
-                existing = json.load(f)
-            if existing["commit"] != actual:
+            try:
+                with open(code._index_file(cfg, name), encoding="utf-8") as f:
+                    existing = json.load(f)
+            except (OSError, ValueError):
+                raise RequestError(409, "索引状态文件异常，请稍后重试")
+            if not isinstance(existing, dict) or existing.get("commit") != actual:
                 raise RequestError(409, "正在构建其他提交")
+            if force and not existing.get("force"):
+                raise RequestError(409, "该工作树正在进行普通索引构建，请等待完成后再强制重建")
             job = checkpoint(cfg, wt, name, actual, existing.get("pid"))
             if existing.get("run_id"):
                 job["run_id"] = existing["run_id"]
+            if existing.get("timeout"):
+                job["timeout"] = existing["timeout"]
             save(job)
         else:
-            job = dict(checkpoint(cfg, wt, name, actual, None), run_id=uuid.uuid4().hex, deadline=time.time()+60)
+            job = dict(checkpoint(cfg, wt, name, actual, None), run_id=uuid.uuid4().hex,
+                       deadline=time.time()+60, timeout=runner.index_timeout())
             save(job)
             runner.launch(cfg, job, force)
     return observe(job)
@@ -109,7 +125,7 @@ def submit(http,user,path,data):
             return build_index(cfg, name, save, data.get("commit"), data.get("version"), force=True)
         return admin_tasks.submit("index",data,user["name"],rebuild)
 
-    options = {"env":str,"repo":str,"branch":str,"commit":str,"index":bool,"confirm_production":bool}
+    options = {"env":str,"repo":str,"branch":str,"commit":str,"index":bool,"refresh":bool,"confirm_production":bool}
     cloning = path == "/repos/clone"
     if cloning:
         options.update(git_url=str,access_token=str)
@@ -126,10 +142,10 @@ def submit(http,user,path,data):
         base = urllib.parse.urlsplit(os.environ.get("ELK_GITLAB_URL",""))
         if (not url.hostname or (url.scheme,url.netloc) != (base.scheme,base.netloc) or
                 url.scheme not in ("https","http") or url.username or url.password or url.query or url.fragment
-                or not re.fullmatch(r"/[\w./-]+",url.path) or ".." in url.path or secret in json.dumps(target)):
+                or not re.fullmatch(r"/[A-Za-z0-9_./-]+",url.path) or ".." in url.path or secret in json.dumps(target)):
             raise RequestError(400,"请使用已配置 GitLab 的无凭据仓库地址")
         name = re.sub(r"\.git$","",os.path.basename(url.path))
-        if not re.fullmatch(r"[\w.-]+", name) or name in (".",".."):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name in (".",".."):
             raise RequestError(400,"仓库名无效")
         target["repo"] = name
     else:
@@ -152,10 +168,14 @@ def submit(http,user,path,data):
         scoped = code.scoped(cfg,env)
         info = code.resolve_service(scoped,repo=target["repo"])
         ctx = code.resolve_commit(scoped,env,target,info,core.parse_tz(None),False)
-        _,name,_,_,actual = code.ensure_worktree(scoped,info,ctx,want_index=False,exact=bool(target.get("commit")))
+        _,name,_,notes,actual = code.ensure_worktree(
+            scoped,info,ctx,want_index=False,exact=bool(target.get("commit")),
+            refresh=bool(target.get("refresh")),touch=False)
         sha = ctx["commit"]["sha"]
         if actual != sha:
-            raise RuntimeError("工作树提交已变化，请重新准备")
+            hint = "；".join(notes) if notes else "工作树提交已变化，请重新准备"
+            raise RuntimeError("工作树未切换到目标提交 %s（当前 %s）：%s" % (sha[:10], actual[:10], hint))
+        code._touch_lease(scoped, name)
         if not target["index"]:
             return {"name":name,"commit":actual}
         return build_index(cfg, name, save, actual)

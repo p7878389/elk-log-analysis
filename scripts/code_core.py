@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -668,21 +669,49 @@ def index_job_active(job):
     return _alive(job.get("pid"))
 
 
+def _write_json_atomic(path, value):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def index_state(cfg, wt, name):
     st = {"state": "missing", "indexed_commit": None, "log": None}
     job = None
-    if os.path.exists(_index_file(cfg, name)):
-        with open(_index_file(cfg, name), encoding="utf-8") as f:
-            job = json.load(f)
-        st["log"] = job.get("log")
+    index_path = _index_file(cfg, name)
+    if os.path.exists(index_path):
+        try:
+            with open(index_path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                job = loaded
+                st["log"] = job.get("log")
+            else:
+                st["state"] = "unknown"
+                return st
+        except (OSError, ValueError):
+            st["state"] = "unknown"
+            return st
     if job and index_job_active(job):
         st.update(state="building", target=job.get("commit"), started=job.get("started"))
         return st
     meta = os.path.join(wt, ".gitnexus", "meta.json")
     head = git(wt, "rev-parse", "HEAD").strip() if os.path.exists(os.path.join(wt, ".git")) else None
     if os.path.exists(meta):
-        with open(meta, encoding="utf-8") as f:
-            st["indexed_commit"] = json.load(f).get("lastCommit")
+        try:
+            with open(meta, encoding="utf-8") as f:
+                meta_doc = json.load(f)
+            st["indexed_commit"] = meta_doc.get("lastCommit") if isinstance(meta_doc, dict) else None
+        except (OSError, ValueError):
+            st["state"] = "failed"
+            return st
         st["state"] = "fresh" if st["indexed_commit"] == head else "stale"
     elif job and not _log_succeeded(job.get("log"), job.get("start_offset", 0)):
         st["state"] = "failed"  # 构建成功过但索引目录丢失（如 worktree 被重建）则视为 missing
@@ -738,9 +767,10 @@ def start_index(cfg, wt, name, commit, force=False):
             r = subprocess.run(["/bin/sh", "-c", script, "sh", log] + cmd, cwd=wt, env=env,
                                capture_output=True, text=True, timeout=15, start_new_session=True)
             pid = int(r.stdout.strip().splitlines()[-1])
-    with open(_index_file(cfg, name), "w", encoding="utf-8") as f:
-        json.dump({"pid": pid, "commit": commit, "log": log, "start_offset": start_offset,
-                   "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, f)
+    _write_json_atomic(_index_file(cfg, name), {
+        "pid": pid, "commit": commit, "log": log, "start_offset": start_offset,
+        "started": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    })
     return pid
 
 
@@ -870,9 +900,12 @@ def _remove_worktree(cfg, wt, name):
         raise core.ElkError("拒绝删除缓存目录之外的路径: %s" % wt)
     steps = []
     if os.path.exists(os.path.join(wt, ".gitnexus")) and not gitnexus(cfg).get("error"):
-        r = subprocess.run(gitnexus_argv(cfg, "remove", "-f", wt), capture_output=True, text=True,
-                           timeout=120, env=_gitnexus_env(cfg))
-        steps.append("gitnexus remove=%s" % ("ok" if r.returncode == 0 else "失败:" + (r.stderr or r.stdout).strip()[:120]))
+        try:
+            r = subprocess.run(gitnexus_argv(cfg, "remove", "-f", wt), capture_output=True, text=True,
+                               timeout=120, env=_gitnexus_env(cfg))
+            steps.append("gitnexus remove=%s" % ("ok" if r.returncode == 0 else "失败:" + (r.stderr or r.stdout).strip()[:120]))
+        except subprocess.TimeoutExpired:
+            steps.append("gitnexus remove=超时(120s)")
     common = None
     if os.path.exists(os.path.join(wt, ".git")):
         r = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
@@ -907,9 +940,14 @@ def worktree_protected(cfg, name):
         return True
     try:
         with open(_index_file(cfg, name), encoding="utf-8") as f:
-            return index_job_active(json.load(f))
+            job = json.load(f)
+        if not isinstance(job, dict):
+            return True
+        return index_job_active(job)
     except FileNotFoundError:
         return False
+    except (OSError, ValueError):
+        return True
 
 
 def op_gc(cfg, dry_run=False, days=None, exact_days=None):

@@ -27,8 +27,15 @@ def inspect(cfg, root, entry, days, exact_days):
         return None, "租约保护中"
     if limit <= 0 or time.time() - code._last_used(cfg, path, name) < limit * 86400:
         return None, "未超过闲置阈值"
-    if code.index_state(cfg, path, name)["state"] == "building":
-        return None, "正在构建索引"
+    if code.worktree_protected(cfg, name):
+        return None, "正在构建索引或索引状态异常"
+    if ".stale-" not in entry:
+        try:
+            st_idx = code.index_state(cfg, path, name)["state"]
+        except (OSError, ValueError, code.core.ElkError):
+            return None, "索引状态异常"
+        if st_idx in ("building", "unknown"):
+            return None, "正在构建索引" if st_idx == "building" else "索引状态异常"
     return (st.st_dev, st.st_ino, st.st_ctime_ns), None
 
 
@@ -46,7 +53,7 @@ def preview(actor, data):
             identity, reason = inspect(cfg, root, entry, *limits)
             if not reason:
                 candidates[entry] = (identity, code._du(os.path.join(root, entry)))
-        except FileNotFoundError:
+        except (OSError, ValueError, code.core.ElkError):
             continue
     key = uuid.uuid4().hex
     now = time.monotonic()
@@ -109,14 +116,15 @@ def confirmed(actor, data):
 
 def remove_one(actor, data):
     name, version = data.get("name"), data.get("version")
-    if (not isinstance(name, str) or not name or name in (".", "..") or
-            any(c in name for c in ("/", "\\", ":", "\x00")) or not isinstance(version, str)):
-        raise RequestError(400, "须提交缓存目录名与所见版本")
-    cfg = code.load_code_config()
-    base = code._cache_dir(cfg, "worktrees")
-    path = os.path.join(base, name)
-    canonical = name.split(".stale-")[0]
+    target_label = name if isinstance(name, str) and name else "(invalid)"
     try:
+        if (not isinstance(name, str) or not name or name in (".", "..") or
+                any(c in name for c in ("/", "\\", ":", "\x00")) or not isinstance(version, str)):
+            raise RequestError(400, "须提交缓存目录名与所见版本")
+        cfg = code.load_code_config()
+        base = code._cache_dir(cfg, "worktrees")
+        path = os.path.join(base, name)
+        canonical = name.split(".stale-")[0]
         with code._Lock(cfg, "wt-" + canonical):
             if not os.path.lexists(path):
                 raise RequestError(404, "目录已不存在")
@@ -137,7 +145,7 @@ def remove_one(actor, data):
             if os.path.lexists(path):
                 raise OSError("删除后目录仍存在")
     except Exception as exc:
-        admin_audit.write_admin_audit(actor, "storage.delete", name, False, detail=str(exc), fail_closed=False)
+        admin_audit.write_admin_audit(actor, "storage.delete", target_label, False, detail=str(exc), fail_closed=False)
         raise
     warning = admin_audit.write_admin_audit(actor, "storage.delete", name, True, fail_closed=False)
     return {"name": name, "deleted": True, "audit_warning": warning}

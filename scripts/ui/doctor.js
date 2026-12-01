@@ -6,7 +6,7 @@ export function confirmDoctor(options) {
   return !options.fix || confirm("执行诊断，并对缓存与运行时状态应用安全修复？");
 }
 
-export function doctorControls(showTask) {
+export function doctorControls(showTask, onError) {
   const connectivity = el("input",{type:"checkbox",checked:true});
   const production = el("input",{type:"checkbox",disabled:!appState.me.user.prod});
   connectivity.addEventListener("change",()=>{
@@ -17,8 +17,12 @@ export function doctorControls(showTask) {
   const start = (text,fix) => el("button",{className:"btn",text,onClick:e=>{
     const options = {connectivity:connectivity.checked,confirm_production:production.checked,days:Number(days.value),fix};
     if (!confirmDoctor(options)) return;
-    e.currentTarget.disabled = true;
-    writeView("doctor","POST",options,task=>showTask(task.id));
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    writeView("doctor","POST",options,task=>showTask(task.id),{
+      onError,
+      onSettled:()=>{ btn.disabled = false; },
+    });
   }});
   return el("section",{className:"card stack"},el("h2",{text:"系统诊断"}),
     el("div",{className:"flex"},el("label",null,connectivity,"检查 ELK 连通性与服务映射"),

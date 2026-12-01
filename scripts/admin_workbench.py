@@ -97,6 +97,7 @@ def invoke(http,user,data):
     start = time.monotonic()
     success = permitted = False
     error = None
+    error_cat = None
     del core.heal_events()[:]
     try:
         args = authorize(http,user,name,args)
@@ -108,14 +109,18 @@ def invoke(http,user,data):
         elif name == "code_repos":
             result = {"text":mcp.handle_tool(name,args)}
         else:
-            env = (core.get_env(core.load_config(),args.get("env")) if name == "code_services" else environment(user,args))
+            if name == "code_services":
+                env = core.get_env(core.load_config(), args["env"]) if args.get("env") else None
+            else:
+                env = environment(user, args)
             permitted = True
-            if env.get("production"):
+            if env and env.get("production"):
                 env = dict(env,mask=True)
             if name in ("elk_trace","elk_search"):
                 result = log_results(name,args,env)
             elif name == "elk_agg":
-                result = core.op_agg(env,args,core.parse_tz(args.get("tz")),interactive=False,structured=True)
+                p = dict(args, tz=args.get("tz") or "+08:00")
+                result = core.op_agg(env,p,core.parse_tz(p["tz"]),interactive=False,structured=True)
             elif name == "elk_fields":
                 text = core.op_fields(env,args.get("index"),args.get("grep"),interactive=False)
                 result = {"fields":[line.rsplit(None,1) for line in text.splitlines() if line.strip()]}
@@ -142,9 +147,11 @@ def invoke(http,user,data):
     except core.ElkError as exc:
         message = str(exc).splitlines()[0] if str(exc) else "工具执行失败"
         # 上游异常可能回显查询。审计只存分类，不持久化原始请求或堆栈。
-        error = diag.classify(message)[0]
+        error_cat = diag.classify(message)[0]
+        error = error_cat
         raise RequestError(400 if not getattr(exc,"status",None) else 502, diag._mask_text(message)[:300]) from exc
     finally:
         diag.log_call(name,args,success,int((time.monotonic()-start)*1000),
                       err=None if success else (error or "控制台查询失败"),user=user["name"],
-                      healed=list(core.heal_events()),include_refs=permitted or success)
+                      healed=list(core.heal_events()),include_refs=permitted or success,
+                      cat=None if success else error_cat)

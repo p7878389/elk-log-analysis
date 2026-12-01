@@ -12,7 +12,6 @@ import glob
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -81,9 +80,19 @@ def get_call_user():
     return getattr(_CALL_CTX, "user", "") or ""
 
 
+_SECRET_MASK_RULES = [
+    (re.compile(r"\belk_(?!(?:envs|ping|indices|fields|search|trace|agg|query_dsl|doctor|core)\b)[A-Za-z0-9_-]{8,}"), "elk_***"),
+    (re.compile(r"\bglpat-[A-Za-z0-9_-]+"), "glpat-***"),
+    (re.compile(r"(?i)\bBearer\s+\S+"), "Bearer ***"),
+    (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://***:***@"),
+]
+
+
 def _mask_text(text):
     msg = str(text)
     for pattern, repl in core.MASK_RULES:
+        msg = pattern.sub(repl, msg)
+    for pattern, repl in _SECRET_MASK_RULES:
         msg = pattern.sub(repl, msg)
     return msg
 
@@ -147,7 +156,7 @@ def exc_where(exc):
     return "%s:%d %s" % (os.path.basename(f.filename), f.lineno, f.name)
 
 
-def log_call(tool, args, ok, ms, err=None, where=None, healed=None, user=None, include_refs=True):
+def log_call(tool, args, ok, ms, err=None, where=None, healed=None, user=None, include_refs=True, cat=None):
     """每次工具调用一行 JSON：不记录原始查询参数值与日志内容、凭据；仅按白名单记录低敏定位引用。
     使用进程内写锁保证多线程 HTTP 下追加与轮转安全；写日志失败不影响调用。"""
     try:
@@ -167,7 +176,7 @@ def log_call(tool, args, ok, ms, err=None, where=None, healed=None, user=None, i
                     rec["ref_window"] = window
         if err:
             msg = _mask_text(err)
-            rec.update(cat=classify(msg)[0], err=msg[:300])
+            rec.update(cat=cat or classify(msg)[0], err=msg[:300])
         if where:
             rec["where"] = where
         if healed:

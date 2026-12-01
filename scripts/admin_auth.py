@@ -127,32 +127,73 @@ def client_ip(handler, environ=None):
         return peer
     if not any(peer_addr in net for net in nets):
         return peer
-    # 仅信任显式可信代理覆盖的转发头；解析失败回退连接对端
+    # 仅在可信代理网段内采信转发头：优先从右往左解析 X-Forwarded-For（跳过可信代理跳），
+    # 防止透传的伪造 X-Real-IP 或左侧伪造 XFF 绕过限流；仅无 XFF 时回退 X-Real-IP。
+    xff = (handler.headers.get("X-Forwarded-For") or "").strip()
+    if xff:
+        hops = []
+        for part in xff.split(","):
+            ip = _clean_ip(part)
+            if ip:
+                hops.append(ip)
+        for ip in reversed(hops):
+            try:
+                if not any(ipaddress.ip_address(ip) in net for net in nets):
+                    return ip
+            except ValueError:
+                continue
+        return hops[0] if hops else peer
     real_ip = _clean_ip(handler.headers.get("X-Real-IP") or "")
     if real_ip:
         return real_ip
-    xff = handler.headers.get("X-Forwarded-For") or ""
-    if xff:
-        first = _clean_ip(xff.split(",")[0])
-        if first:
-            return first
     return peer
 
 
 class AuthRateLimiter:
     """按客户端 IP 统计 401 鉴权失败，1 分钟内超限短暂封禁 60 秒。"""
 
-    def __init__(self, max_failures=10, window_sec=60, ban_sec=60):
+    def __init__(self, max_failures=10, window_sec=60, ban_sec=60, max_entries=10000):
         self.max_failures = max_failures
         self.window_sec = window_sec
         self.ban_sec = ban_sec
+        self.max_entries = max(1, int(max_entries))
         self._lock = threading.Lock()
         self._fails = {}
         self._bans = {}
+        self._last_prune = 0.0
+
+    def _prune(self, now):
+        cutoff = now - self.window_sec
+        for k, until in list(self._bans.items()):
+            if until <= now:
+                del self._bans[k]
+        for k, hist in list(self._fails.items()):
+            kept = [t for t in hist if t >= cutoff]
+            if kept:
+                self._fails[k] = kept
+            else:
+                del self._fails[k]
+        if len(self._fails) > self.max_entries:
+            overflow = len(self._fails) - self.max_entries
+            for k, _ in sorted(self._fails.items(), key=lambda kv: kv[1][-1])[:overflow]:
+                del self._fails[k]
+        if len(self._bans) > self.max_entries:
+            overflow = len(self._bans) - self.max_entries
+            for k, _ in sorted(self._bans.items(), key=lambda kv: kv[1])[:overflow]:
+                del self._bans[k]
+        self._last_prune = now
+
+    def _maybe_prune(self, now):
+        if (len(self._fails) + len(self._bans) >= self.max_entries
+                or (self._last_prune and now - self._last_prune >= self.window_sec)):
+            self._prune(now)
+        elif not self._last_prune:
+            self._last_prune = now
 
     def check(self, ip, now=None):
         now = time.monotonic() if now is None else now
         with self._lock:
+            self._maybe_prune(now)
             until = self._bans.get(ip, 0)
             if until > now:
                 return True, max(1, int(math.ceil(until - now)))
@@ -163,23 +204,30 @@ class AuthRateLimiter:
     def record_failure(self, ip, now=None):
         now = time.monotonic() if now is None else now
         with self._lock:
+            self._maybe_prune(now)
             cutoff = now - self.window_sec
             hist = [t for t in self._fails.get(ip, []) if t >= cutoff]
             hist.append(now)
-            self._fails[ip] = hist
             if len(hist) >= self.max_failures:
                 self._bans[ip] = now + self.ban_sec
-                self._fails[ip] = []
+                self._fails.pop(ip, None)
+                if len(self._bans) > self.max_entries:
+                    self._prune(now)
                 return True
+            self._fails[ip] = hist
+            if len(self._fails) > self.max_entries:
+                self._prune(now)
             return False
 
     def reset(self):
         with self._lock:
             self._fails.clear()
             self._bans.clear()
+            self._last_prune = 0.0
 
 
 RATE_LIMITER = AuthRateLimiter()
+FORBIDDEN_WRITE_LIMITER = AuthRateLimiter()
 
 
 def authenticate_admin(handler, http_mod, environ=None):

@@ -28,7 +28,7 @@ ENV TZ=Asia/Shanghai \
 EXPOSE 8765
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD python -c "import urllib.request,os;urllib.request.urlopen('http://127.0.0.1:%s/healthz'%os.environ['ELK_HTTP_PORT'],timeout=3)"
+  CMD python -c "import os,ssl,urllib.request;c=os.environ.get('ELK_HTTP_CERT');u='%s://127.0.0.1:%s/healthz'%('https' if c else 'http',os.environ['ELK_HTTP_PORT']);urllib.request.urlopen(u,timeout=3,context=ssl._create_unverified_context() if c else None)"
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python", "/app/scripts/mcp_http.py"]
 

@@ -9,6 +9,33 @@ import diag
 
 
 SAFE_INDEX_LOG = re.compile(r"^[A-Za-z0-9_.@+-]+\.log$")
+MAX_TAIL_BYTES = 2 * 1024 * 1024
+MAX_GREP_BYTES = 64 * 1024 * 1024
+MAX_LINE_CHARS = 8192
+
+
+def _clip_line(line):
+    text = line.rstrip("\r\n")
+    if len(text) > MAX_LINE_CHARS:
+        return text[:MAX_LINE_CHARS] + "…(已截断)"
+    return text
+
+
+def _iter_bounded_lines(stream, max_chars=MAX_LINE_CHARS):
+    """按有界内存流式读取文本行，避免超长单行或纯 \\r 进度输出撑爆内存。"""
+    while True:
+        chunk = stream.readline(max_chars + 1)
+        if not chunk:
+            break
+        if len(chunk) > max_chars and not chunk.endswith(("\n", "\r")):
+            yield chunk[:max_chars] + "…(已截断)"
+            # 跳过该超长行剩余部分，避免整行缓存在内存中
+            while True:
+                extra = stream.readline(65536)
+                if not extra or extra.endswith(("\n", "\r")):
+                    break
+        else:
+            yield chunk.rstrip("\r\n")
 
 
 def _resolve_op_log_path(name):
@@ -102,26 +129,34 @@ def read_op_log(name, lines=200, grep=None):
         if kw:
             tail = deque(maxlen=lines)
             total_matched = 0
+            start_pos = max(0, st.st_size - MAX_GREP_BYTES)
             with open(path, encoding="utf-8", errors="replace") as f:
-                for line in f:
+                if start_pos:
+                    f.seek(start_pos)
+                    f.readline()  # 丢弃从字节偏移中间截断的首行片段
+                for line in _iter_bounded_lines(f):
                     if kw in line.lower():
                         total_matched += 1
-                        tail.append(line.rstrip("\r\n"))
-            truncated = total_matched > lines
+                        tail.append(line)
+            truncated = bool(start_pos or total_matched > lines)
         else:
             with open(path, "rb") as f:
                 pos = f.seek(0, os.SEEK_END)
                 blocks = []
                 breaks = 0
-                while pos and breaks <= lines:
-                    size = min(pos, 65536)
+                read_bytes = 0
+                while pos and breaks <= lines and read_bytes < MAX_TAIL_BYTES:
+                    size = min(pos, 65536, MAX_TAIL_BYTES - read_bytes)
                     pos -= size
                     f.seek(pos)
                     block = f.read(size)
                     blocks.append(block)
+                    read_bytes += len(block)
                     breaks += block.count(b"\n")
             entries = b"".join(reversed(blocks)).decode("utf-8", "replace").splitlines()
-            tail = entries[-lines:]
+            if pos and len(entries) > 1:
+                entries = entries[1:]
+            tail = [_clip_line(ln) for ln in entries[-lines:]]
             truncated = bool(pos or len(entries) > lines)
             total_matched = None if pos else len(entries)
     except OSError as e:

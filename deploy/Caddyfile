@@ -4,6 +4,8 @@
 {$ELK_DOMAIN} {
 	encode gzip
 	reverse_proxy elk-mcp:8765 {
+		# 覆盖客户端可能伪造的 X-Real-IP，配合 ELK_HTTP_TRUSTED_PROXIES 防限流绕过
+		header_up X-Real-IP {remote_host}
 		# 长查询（大时间范围聚合）不被代理提前断开
 		transport http {
 			read_timeout 300s

@@ -9,8 +9,9 @@ import test_admin_batch1 as fixture
 with sync_playwright() as playwright:
     case = fixture.AdminBatch1Tests()
     case.setUp()
-    browser = playwright.chromium.launch(channel="chrome", headless=True)
+    browser = None
     try:
+        browser = playwright.chromium.launch(channel="chrome", headless=True)
         page = browser.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -94,5 +95,6 @@ with sync_playwright() as playwright:
             expect(page.get_by_role("cell",name="storage.delete",exact=True)).to_be_visible()
             assert not errors, errors
     finally:
-        browser.close()
+        if browser is not None:
+            browser.close()
         case.tearDown()

@@ -61,7 +61,9 @@ def runtime_inventory(cache, base, repositories):
     registry = []
     if os.path.isfile(diag.GITNEXUS_REGISTRY):
         with open(diag.GITNEXUS_REGISTRY, encoding="utf-8") as stream:
-            registry = json.load(stream)
+            loaded = json.load(stream)
+            if isinstance(loaded, list):
+                registry = loaded
     return {"运行时孤儿文件": sorted(orphans),
             "失效索引登记": sorted(r["path"] for r in registry if isinstance(r,dict) and missing(r.get("path"))),
             "失效工作树登记": sorted(p for repo in repositories for p in diag._registered_worktrees(repo) if missing(p))}
@@ -83,8 +85,14 @@ def collect():
             errors.append("%s：%s" % (entry, exc))
     trees.sort(key=lambda r: r["size"], reverse=True)
     scfg = repo_sync.load_sync_config()
-    managed = {os.path.realpath(os.path.join(scfg["dir"], v["dir"])): v
-               for v in repo_sync._load_manifest(scfg)["projects"].values()} if scfg and scfg["dir"] else {}
+    managed = {}
+    if scfg and scfg["dir"]:
+        try:
+            managed = {os.path.realpath(os.path.join(scfg["dir"], v["dir"])): v
+                       for v in (repo_sync._load_manifest(scfg).get("projects") or {}).values()
+                       if isinstance(v, dict) and v.get("dir")}
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            errors.append("同步清单：%s" % exc)
     stale = set((repo_sync.read_status(scfg) or {}).get("stale", [])) if scfg and scfg["dir"] else set()
     disks = {}
     for root in [cache] + list(cfg["roots"]):
@@ -120,7 +128,10 @@ def collect():
                "主仓库": sum(r["size"] for r in repos),
                "索引任务及日志": logs_size + code._du(os.path.join(cache,"index")) + code._du(os.path.join(cache,"repo-sync"))}
     if os.path.isfile(diag.GITNEXUS_REGISTRY):
-        volumes["GitNexus 注册表"] = os.path.getsize(diag.GITNEXUS_REGISTRY)
+        try:
+            volumes["GitNexus 注册表"] = os.path.getsize(diag.GITNEXUS_REGISTRY)
+        except OSError:
+            pass
     if os.path.isdir("/opt/gitnexus"):
         volumes["GitNexus 工具卷"] = code._du("/opt/gitnexus")
     return dict(cache_path=cache, disk_total_bytes=disk["total"], disk_used_bytes=disk["used"],
