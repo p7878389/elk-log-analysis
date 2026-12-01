@@ -6,6 +6,7 @@ import pathlib
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -28,6 +29,32 @@ import diag
 import elk_core as core
 import gitnexus_index_runner as runner
 import mcp_http as http
+
+
+class AuditSnapshotTests(unittest.TestCase):
+    def test_rotation_during_query_preserves_filtered_page(self):
+        loads = json.loads
+        appended = False
+
+        def parse(line):
+            nonlocal appended
+            if not appended:
+                self.assertFalse(admin_audit._AUDIT_LOCK.locked())
+                admin_audit.write_admin_audit("alice", "edit", "later", True)
+                appended = True
+            return loads(line)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            admin_audit, "admin_audit_path", return_value=os.path.join(tmp, "audit")
+        ), patch.object(admin_audit, "AUDIT_LOG_MAX", 0):
+            for actor, target in [("alice", "first"), ("bob", "ignored"), ("alice", "second")]:
+                admin_audit.write_admin_audit(actor, "edit", target, True, timestamp="2099-01-01T00:00:00")
+            with patch.object(admin_audit.json, "loads", side_effect=parse):
+                page = admin_audit.read_admin_audit(actor="alice", page=2, page_size=1)
+            self.assertEqual(page["total"], 2)
+            self.assertEqual([row["target"] for row in page["items"]], ["second"])
+            self.assertEqual(page["coverage"]["status"], "partial")
+            self.assertEqual(admin_audit.read_admin_audit(actor="alice")["total"], 3)
 
 
 class SecurityAndAuthRegressionTests(unittest.TestCase):

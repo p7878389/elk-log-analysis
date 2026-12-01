@@ -1,4 +1,5 @@
 """管理员变更审计与 MCP 调用日志统计。"""
+import io
 import json
 import math
 import os
@@ -113,37 +114,45 @@ def read_admin_audit(days=30, actor=None, action=None, page=1, page_size=50, tas
     files = ["%s.%d" % (base, i) for i in range(AUDIT_LOG_BACKUPS, 0, -1)] + [base]
     safe_days = max(1, min(MAX_QUERY_DAYS, int(days)))
     cutoff = (datetime.now() - timedelta(days=safe_days)).strftime("%Y-%m-%dT%H:%M:%S")
-    all_recs = []
+    # 在同一轮转状态下复制原始日志，及时关闭文件，避免阻碍 Windows 上的轮转。
+    snapshots = []
     with _AUDIT_LOCK:
-        rotated_exists = any(os.path.exists("%s.%d" % (base, i)) for i in range(1, AUDIT_LOG_BACKUPS + 1))
-        for p in files:
-            if not os.path.exists(p):
-                continue
+        rotated_exists = any(os.path.exists(path) for path in files[:-1])
+        for path in files:
             try:
-                with open(p, encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        try:
-                            d = json.loads(line)
-                        except ValueError:
-                            continue
-                        if isinstance(d, dict) and d.get("ts"):
-                            all_recs.append(d)
+                with open(path, "rb") as stream:
+                    snapshots.append(stream.read())
             except OSError:
                 continue
-    earliest = min((r["ts"] for r in all_recs), default=None)
-    latest = max((r["ts"] for r in all_recs), default=None)
-    filtered = [r for r in all_recs if r.get("ts", "") >= cutoff]
-    if task_id:
-        filtered = [r for r in filtered if r.get("task_id") == task_id]
-    if actor:
-        filtered = [r for r in filtered if r.get("actor") == actor]
-    if action:
-        filtered = [r for r in filtered if r.get("action") == action]
+
+    filtered = []
+    earliest = latest = None
+    for snapshot in snapshots:
+        with io.TextIOWrapper(io.BytesIO(snapshot), encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict) or not record.get("ts"):
+                    continue
+                ts = record["ts"]
+                if earliest is None or ts < earliest:
+                    earliest = ts
+                if latest is None or ts > latest:
+                    latest = ts
+                if ts < cutoff or (task_id and record.get("task_id") != task_id):
+                    continue
+                if actor and record.get("actor") != actor:
+                    continue
+                if action and record.get("action") != action:
+                    continue
+                filtered.append(record)
     filtered.sort(key=lambda r: r.get("ts", ""), reverse=True)
     page = max(1, page)
     page_size = max(1, min(200, page_size))
     start = (page - 1) * page_size
-    cov_status = "empty" if not all_recs else ("partial" if rotated_exists and earliest and earliest > cutoff else "full")
+    cov_status = "empty" if earliest is None else ("partial" if rotated_exists and earliest and earliest > cutoff else "full")
     return {
         "coverage": {
             "requested_since": cutoff,
