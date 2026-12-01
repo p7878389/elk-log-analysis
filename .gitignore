@@ -3,3 +3,5 @@ __pycache__/
 .DS_Store
 elk-log-analysis-team.zip
 dist/
+web/node_modules/
+web/.vite/

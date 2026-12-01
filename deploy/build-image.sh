@@ -36,7 +36,7 @@ docker info >/dev/null 2>&1 || die "Docker 未运行"
 
 # 版本号取自源码提交：镜像可追溯到具体代码，回滚时按标签切换
 REV=$(git rev-parse --short HEAD 2>/dev/null) || REV=nogit
-if [ "$REV" != nogit ] && [ -n "$(git status --porcelain -- Dockerfile .dockerignore scripts deploy)" ]; then
+if [ "$REV" != nogit ] && [ -n "$(git status --porcelain -- Dockerfile .dockerignore scripts deploy web)" ]; then
   REV="$REV-dirty"
 fi
 [ -n "$TAG" ] || TAG="$REV"

@@ -69,6 +69,7 @@ STATIC_SECURITY_HEADERS = {
     "Content-Security-Policy": CSP_HEADER,
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
     "Cache-Control": "no-cache",
 }
 CONTENT_TYPES = {
@@ -77,6 +78,9 @@ CONTENT_TYPES = {
     ".js": "application/javascript",
     ".svg": "image/svg+xml",
     ".json": "application/json",
+    ".woff2": "font/woff2",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
 }
 
 
@@ -85,14 +89,26 @@ def serve_static(handler, raw_path):
     if path in ("/admin", "/admin/"):
         rel = "index.html"
     elif path.startswith("/admin/"):
-        rel = path[len("/admin/"):]
+        rel = urllib.parse.unquote(path[len("/admin/"):])
     else:
         return handler._send(404)
-    if not rel or "\x00" in rel or ".." in rel or "/" in rel or "\\" in rel:
+    if not rel or "\x00" in rel or ".." in rel or "\\" in rel or rel.startswith("/") or os.path.isabs(rel):
+        return handler._send(404)
+    parts = rel.split("/")
+    if any(not seg or seg.startswith(".") for seg in parts):
         return handler._send(404)
     ui_root = os.path.realpath(UI_DIR)
-    target = os.path.realpath(os.path.join(ui_root, rel))
-    if os.path.dirname(target) != ui_root or not os.path.isfile(target):
+    cur = ui_root
+    for seg in parts:
+        cur = os.path.join(cur, seg)
+        if os.path.islink(cur):
+            return handler._send(404)
+    target = os.path.realpath(cur)
+    try:
+        in_root = os.path.commonpath([ui_root, target]) == ui_root
+    except ValueError:
+        return handler._send(404)
+    if not in_root or target == ui_root or not os.path.isfile(target):
         return handler._send(404)
     ext = os.path.splitext(target)[1].lower()
     ctype = CONTENT_TYPES.get(ext, "application/octet-stream")

@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import threading
@@ -397,23 +398,128 @@ class AdminBatch1Tests(unittest.TestCase):
     def test_static_ui_csp_and_no_inline_or_innerhtml(self):
         st, hdrs, html = self.req("GET", "/admin")
         self.assertEqual(st, 200)
+        self.assertEqual(hdrs.get("Content-Security-Policy"), admin_api.CSP_HEADER)
         self.assertIn("script-src 'self'", hdrs.get("Content-Security-Policy", ""))
-        html_text = html.decode("utf-8")
-        self.assertNotIn("onclick=", html_text)
-        self.assertNotIn("<script>", html_text)
+        self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(hdrs.get("Referrer-Policy"), "no-referrer")
+        self.assertEqual(hdrs.get("X-Frame-Options"), "DENY")
+        self.assertEqual(hdrs.get("Cache-Control"), "no-cache")
 
-        self.assertIn('<script type="module" src="/admin/app.js">', html_text)
-        for module in pathlib.Path(admin_api.UI_DIR).glob("*.js"):
-            with self.subTest(module=module.name):
-                st, headers, js = self.req("GET", "/admin/" + module.name)
+        html_text = html.decode("utf-8")
+        html_lower = html_text.lower()
+        self.assertNotIn("onclick=", html_lower)
+        self.assertNotIn("<script>", html_lower)
+        self.assertNotIn("javascript:", html_lower)
+
+        script_tags = re.findall(r"<script\b[^>]*>", html_text, flags=re.IGNORECASE)
+        self.assertTrue(script_tags, "/admin HTML 应包含外部 module script 标签")
+        for tag in script_tags:
+            self.assertRegex(tag, r'\bsrc=["\']/admin/[^"\']+\.js["\']')
+        self.assertTrue(
+            any(
+                re.search(r'\btype=["\']module["\']', tag, flags=re.IGNORECASE)
+                and re.search(r'\bsrc=["\']/admin/[^"\']+\.js["\']', tag, flags=re.IGNORECASE)
+                for tag in script_tags
+            ),
+            "/admin HTML 应通过 <script type=\"module\" ... src=\"/admin/...\"> 加载脚本",
+        )
+
+        link_tags = re.findall(r"<link\b[^>]*>", html_text, flags=re.IGNORECASE)
+        self.assertTrue(
+            any(
+                re.search(r'\brel=["\']stylesheet["\']', tag, flags=re.IGNORECASE)
+                and re.search(r'\bhref=["\']/admin/[^"\']+\.css["\']', tag, flags=re.IGNORECASE)
+                for tag in link_tags
+            ),
+            "/admin HTML 应通过 <link rel=\"stylesheet\" ... href=\"/admin/...\"> 加载样式",
+        )
+
+        web_src = pathlib.Path(__file__).resolve().parents[1] / "web" / "src"
+        if web_src.is_dir():
+            for src_file in sorted(p for p in web_src.rglob("*") if p.is_file() and p.suffix in (".ts", ".vue")):
+                with self.subTest(source=src_file.relative_to(web_src).as_posix()):
+                    src_text = src_file.read_text(encoding="utf-8")
+                    for forbidden in ("v-html", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
+                        self.assertNotIn(forbidden, src_text)
+
+        ui_dir = pathlib.Path(admin_api.UI_DIR)
+        js_files = sorted(ui_dir.rglob("*.js"))
+        self.assertTrue(js_files, "scripts/ui 下应至少存在一个 .js 文件")
+        for module in js_files:
+            rel = module.relative_to(ui_dir).as_posix()
+            with self.subTest(module=rel):
+                st, headers, js = self.req("GET", "/admin/" + rel)
                 self.assertEqual(st, 200)
-                self.assertIn("javascript", headers["Content-Type"])
+                self.assertIn("application/javascript", headers.get("Content-Type", ""))
                 js_text = js.decode("utf-8")
-                for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
+                for forbidden in ("document.write", "eval(", "new Function"):
                     self.assertNotIn(forbidden, js_text)
 
         self.assertEqual(self.req("GET", "/admin/../mcp_http.py")[0], 404)
         self.assertEqual(self.req("GET", "/admin/%2e%2e/mcp_http.py")[0], 404)
+        self.assertEqual(self.req("GET", "/admin/assets/../../admin_api.py")[0], 404)
+        self.assertEqual(self.req("GET", "/admin/assets/%2e%2e/%2e%2e/admin_api.py")[0], 404)
+
+    def test_static_ui_nested_assets_and_traversal_security(self):
+        tmp_ui = pathlib.Path(self.tmp.name) / "ui"
+        assets_dir = tmp_ui / "assets"
+        assets_dir.mkdir(parents=True)
+        (tmp_ui / "index.html").write_text("<!doctype html><html><body>ok</body></html>", encoding="utf-8")
+        (assets_dir / "index-abc123.js").write_text("console.log('ok');\n", encoding="utf-8")
+        (assets_dir / "index-abc123.css").write_text("body { margin: 0; }\n", encoding="utf-8")
+        (assets_dir / "font.woff2").write_bytes(b"wOF2")
+        (assets_dir / "logo.png").write_bytes(b"\x89PNG")
+        (assets_dir / "favicon.ico").write_bytes(b"\x00\x00\x01\x00")
+        (tmp_ui / ".secret").write_text("secret", encoding="utf-8")
+        (assets_dir / ".hidden.js").write_text("secret", encoding="utf-8")
+
+        outside = pathlib.Path(self.tmp.name) / "outside_secret.txt"
+        outside.write_text("topsecret", encoding="utf-8")
+        escape_link = assets_dir / "escape.js"
+        escape_link.symlink_to(outside)
+        local_link = assets_dir / "local_link.js"
+        local_link.symlink_to(assets_dir / "index-abc123.js")
+
+        with patch.object(admin_api, "UI_DIR", str(tmp_ui)):
+            expected_assets = [
+                ("/admin/assets/index-abc123.js", "application/javascript"),
+                ("/admin/assets/index-abc123.js?v=1", "application/javascript"),
+                ("/admin/assets/index-abc123.css", "text/css"),
+                ("/admin/assets/font.woff2", "font/woff2"),
+                ("/admin/assets/logo.png", "image/png"),
+                ("/admin/assets/favicon.ico", "image/x-icon"),
+            ]
+            for url, expected_ctype in expected_assets:
+                with self.subTest(url=url):
+                    st, hdrs, _ = self.req("GET", url)
+                    self.assertEqual(st, 200)
+                    self.assertIn(expected_ctype, hdrs.get("Content-Type", ""))
+                    self.assertEqual(hdrs.get("Content-Security-Policy"), admin_api.CSP_HEADER)
+                    self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+                    self.assertEqual(hdrs.get("Referrer-Policy"), "no-referrer")
+                    self.assertEqual(hdrs.get("X-Frame-Options"), "DENY")
+                    self.assertEqual(hdrs.get("Cache-Control"), "no-cache")
+
+            bad_paths = [
+                "/admin/../outside_secret.txt",
+                "/admin/%2e%2e/outside_secret.txt",
+                "/admin/assets/../../outside_secret.txt",
+                "/admin/assets/%2e%2e/%2e%2e/outside_secret.txt",
+                "/admin/assets/..%2f..%2foutside_secret.txt",
+                "/admin/assets\\index-abc123.js",
+                "/admin/assets%5cindex-abc123.js",
+                "/admin/assets/index-abc123.js%00.txt",
+                "/admin/.secret",
+                "/admin/assets/.hidden.js",
+                "/admin/assets",
+                "/admin/assets/",
+                "/admin//index.html",
+                "/admin/assets/escape.js",
+                "/admin/assets/local_link.js",
+            ]
+            for bad in bad_paths:
+                with self.subTest(bad=bad):
+                    self.assertEqual(self.req("GET", bad)[0], 404)
 
 
 if __name__ == "__main__":
