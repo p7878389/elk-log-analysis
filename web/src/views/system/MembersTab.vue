@@ -30,7 +30,7 @@ const emit = defineEmits<{
   (e: 'update:count', count: number): void;
 }>();
 
-const { user, writeEnabled, tokensStorage } = useAuth();
+const { user, authMode, writeEnabled, tokensStorage } = useAuth();
 const { confirm } = useConfirm();
 const { openMemberFormDrawer, openTokenRevealDrawer } = useDrawer();
 const { showToast } = useToast();
@@ -93,7 +93,10 @@ async function handleRotate(m: TokenMember, snippetOnly = false): Promise<void> 
       : '轮换后会立即生成全新 Token 并覆盖 SHA-256，旧 Token 在下一次请求即失效。',
     confirmText: snippetOnly ? '生成片段' : '确认轮换',
     danger: !snippetOnly,
-    note: isSelf(m) && !snippetOnly ? '注意：你正在轮换当前登录账号的 Token，轮换后需使用新 Token 重新登录。' : undefined,
+    note:
+      authMode.value === 'bearer' && isSelf(m) && !snippetOnly
+        ? '注意：你正在轮换当前登录账号的 Token，轮换后需使用新 Token 重新登录。'
+        : undefined,
   });
   if (!ok) return;
 
@@ -108,6 +111,9 @@ async function handleRotate(m: TokenMember, snippetOnly = false): Promise<void> 
       name: res.name,
       applied: res.applied,
       token: res.token ?? '',
+      code: m.code,
+      prod: m.prod,
+      admin: m.admin,
       clients: res.clients,
       snippet: res.snippet,
     });

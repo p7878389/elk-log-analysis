@@ -115,6 +115,9 @@ async function handleSubmit(): Promise<void> {
         name: res.name,
         applied: res.applied,
         token: res.token ?? '',
+        code: code.value,
+        prod: prod.value,
+        admin: admin.value,
         clients: res.clients,
         snippet: res.snippet,
       });
@@ -135,6 +138,9 @@ async function handleSubmit(): Promise<void> {
         name: res.name,
         applied: false,
         token: res.token ?? '',
+        code: code.value,
+        prod: prod.value,
+        admin: admin.value,
         clients: res.clients,
         snippet: res.snippet,
       });

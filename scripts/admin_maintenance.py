@@ -19,12 +19,16 @@ from admin_members import RequestError
 
 def client_configs(url):
     http = {"type": "http", "url": url, "headers": {"Authorization": "Bearer ${ELK_MCP_TOKEN}"}}
+    gemini = {"httpUrl": url, "headers": {"Authorization": "Bearer ${ELK_MCP_TOKEN}"}}
+    antigravity = {"url": url, "headers": {"Authorization": "Bearer ${ELK_MCP_TOKEN}"}}
     cursor = {"url": url, "headers": {"Authorization": "Bearer ${env:ELK_MCP_TOKEN}"}}
     return {
         "Claude Code": json.dumps({"mcpServers": {"elk": http}}, indent=2),
         "Codex": '[mcp_servers.elk]\nurl = %s\nbearer_token_env_var = "ELK_MCP_TOKEN"' % json.dumps(url),
-        "Cursor": json.dumps({"mcpServers": {"elk": cursor}}, indent=2),
+        "Gemini CLI": json.dumps({"mcpServers": {"elk": gemini}}, indent=2),
+        "Antigravity": json.dumps({"mcpServers": {"elk": antigravity}}, indent=2),
         "CC Switch": json.dumps(http, indent=2),
+        "Cursor": json.dumps({"mcpServers": {"elk": cursor}}, indent=2),
     }
 
 
@@ -62,9 +66,9 @@ def dispatch(http, user, bearer, method, path, body):
         if path == "/tokens" and method == "GET":
             return 200, admin_members.listing(http)
         if path == "/tokens" and method == "POST":
-            return 200, admin_members.edit(http, actor, bearer, method, data.get("name"), data)
+            return 200, admin_members.edit(http, actor, bearer, method, data.get("name"), data, current_user=user)
         if path.startswith("/tokens/") and method in ("PATCH","DELETE"):
-            return 200, admin_members.edit(http, actor, bearer, method, urllib.parse.unquote(path[8:]), data)
+            return 200, admin_members.edit(http, actor, bearer, method, urllib.parse.unquote(path[8:]), data, current_user=user)
         if path == "/tasks" and method == "GET":
             return 200, admin_tasks.lookup()
         if path.startswith("/tasks/") and method == "GET":

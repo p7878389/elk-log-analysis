@@ -20,18 +20,26 @@
 | Caddy 或外部 HTTPS 反代 | `https://<实际域名>/admin/` |
 | 已显式发布端口的内网服务器 | `http://<服务器内网地址>:<宿主机端口>/admin/`，直接配置 TLS 时使用 HTTPS |
 
-1. 打开页面，在 **管理员 Bearer Token** 输入框粘贴原始 token（如 `elk_…`），点击 **验证并进入控制台**。页面会在当前标签页的会话存储中保存 token，退出登录会清除它。AI 客户端使用同一服务的 `/mcp`，健康检查使用 `/healthz`。
-2. 全新部署时，按下节运行启动脚本。如果尚未配置环境变量成员表且没有旧版配置文件，脚本会生成具名管理员并一次性显示原始 token。已有成员配置时，使用其中启用的具名管理员。只有普通成员或遗失原始 token 时，在服务器运行第 2 节的 `gen-token` 命令，为新成员设置 JSON 布尔值 `"admin": true`，保留原成员并按配置来源重新加载；旧摘要无法还原原始 token。
-3. 管理写操作需要浏览器的实际 Origin。例如上述 SSH 转发可设 `ELK_HTTP_ADMIN_ORIGIN=http://127.0.0.1:18765`，域名反代可设 `ELK_HTTP_ADMIN_ORIGIN=https://<实际域名>`。填写协议、主机及非默认端口，省略 `/admin/`。更新部署目录的 `.env` 后重新运行启动脚本。
+1. 打开页面，使用**系统管理员用户名 + 密码**登录（服务端签发 `HttpOnly` + `SameSite=Strict` Session Cookie，退出或修改密码立即吊销旧会话）。AI 客户端继续通过个人 Bearer Token 访问 `/mcp` 与 `/gitnexus/mcp`，自动化脚本仍可使用具名 `admin: true` Bearer Token 调用 `/api/admin/*`；健康检查使用 `/healthz`。
+2. **首次初始化与密码重置**：
+   - 方式 A（自动生成）：运行 `./docker-up.sh`（或 `docker-up.ps1`）且未配置 `ELK_ADMIN_PASSWORD` / `ELK_ADMIN_PASSWORD_HASH`、`/data/admin_users.json` 尚不存在时，脚本自动为 `admin` 生成一次性 16 位初始密码并在终端打印，首次登录后强制引导修改密码。
+   - 方式 B（环境变量引导）：在 `.env` 设置 `ELK_ADMIN_USERNAME`（默认 `admin`）与 `ELK_ADMIN_PASSWORD`（或推荐 `ELK_ADMIN_PASSWORD_HASH`），仅在 `/data/admin_users.json` 不存在时自动落盘初始化。
+   - 忘记密码或需运维重置，在部署目录执行：
+     ```bash
+     docker compose exec elk-mcp python /app/scripts/mcp_http.py admin-user reset-password admin
+     ```
+     非交互环境可附加 `--generate --must-change` 或 `--password <新密码>`；查看账号列表可执行 `admin-user list`。
+3. 管理写操作（包括修改密码与成员维护）需要浏览器的实际 Origin。例如上述 SSH 转发可设 `ELK_HTTP_ADMIN_ORIGIN=http://127.0.0.1:18765`，域名反代可设 `ELK_HTTP_ADMIN_ORIGIN=https://<实际域名>`。填写协议、主机及非默认端口，省略 `/admin/`。更新部署目录的 `.env` 后重新运行启动脚本。
 
-**旧 token 能否继续用？** 可以，条件是服务仍能加载同一 SHA-256 成员记录，且记录处于启用状态。升级前保留 `.env` 中的 `ELK_HTTP_TOKENS`、挂载的 `config/tokens.json` 和原 `/data` 卷中的 `tokens.json`。默认 Docker 配置会合并这三个来源；自定义 `ELK_HTTP_TOKENS_FILE` 时核对实际路径与挂载。普通成员原有 MCP 权限继续有效；登录网页另需具名且 `admin: true`。调整权限时修改原条目，避免同一摘要在多个来源重复。
+**旧 token 能否继续用？** 可以，条件是服务仍能加载同一 SHA-256 成员记录，且记录处于启用状态。升级前保留 `.env` 中的 `ELK_HTTP_TOKENS`、挂载的 `config/tokens.json` 和原 `/data` 卷中的 `tokens.json`。默认 Docker 配置会合并这三个来源；自定义 `ELK_HTTP_TOKENS_FILE` 时核对实际路径与挂载。普通成员原有 MCP 权限继续有效；脚本直调 `/api/admin/*` 仍支持具名 `admin: true` Bearer Token。调整权限时修改原条目，避免同一摘要在多个来源重复。
 
 | 现象 | 检查项 |
 | --- | --- |
 | 页面 404 | 确认镜像包含控制台，反代转发了 `/admin/` 与 `/api/admin/`，且 `ELK_HTTP_ADMIN_UI` 已启用 |
-| 登录返回 401 | 检查输入的是原始 token，确认成员记录已加载且未停用 |
-| 登录返回 403 | 检查具名成员是否具有 `admin: true` |
-| 登录成功但写操作返回 403 | 检查浏览器 Origin 与服务配置，以及操作所需的生产或源码权限 |
+| 登录返回 401 / 503 | 检查用户名与密码是否正确；若提示尚未初始化，执行 `admin-user set-password admin --generate --must-change` 或在 `.env` 配置初始密码 |
+| 登录返回 429 | 同一 IP 或用户名连续失败触发限流，按 `Retry-After` 等待后重试 |
+| 登录后提示需改密（403） | 首次使用自动生成的初始密码登录后，先完成修改密码再访问其他功能 |
+| 登录成功但写操作返回 403 | 检查浏览器 Origin 与 `ELK_HTTP_ADMIN_ORIGIN` / `ELK_DOMAIN` 配置，以及操作所需的生产或源码权限 |
 
 ## 1. 服务端部署
 
@@ -82,7 +90,7 @@ Windows（Docker Desktop）在部署目录用 PowerShell 运行 `docker-up.ps1`�
 | 存储目录 | `ELK_REPOS_DIR`、`ELK_DATA_DIR`、`ELK_GITNEXUS_TOOLS_DIR`、`ELK_CADDY_DIR` | 默认 Docker 数据卷，写宿主机绝对路径则改用该目录，见下方「存储目录」 |
 | gitnexus 安装 | `ELK_GITNEXUS_VERSION`、`ELK_NODE_IMAGE`、`ELK_NPM_REGISTRY` | 默认即可，见下方「gitnexus」 |
 | 镜像与端口 | `ELK_IMAGE`、`ELK_HTTP_PUBLISH`、`COMPOSE_PROFILES` | 一般由 `docker-up.sh` 的 `--image` / `--load` / `--publish` / `--tls` 写入 |
-| HTTP 服务 | `ELK_HTTP_DISABLED_TOOLS`、`ELK_HTTP_ADMIN_UI`、`ELK_HTTP_ADMIN_ORIGIN`、`ELK_HTTP_TRUSTED_PROXIES`、`ELK_HTTP_ALLOWED_ORIGINS`、`ELK_HTTP_CERT` / `ELK_HTTP_KEY` | 控制台开关（默认 1）、写接口公开 Origin、可信反代网段；证书等文件放在 `config/`（容器内 `/config`） |
+| HTTP 服务 | `ELK_HTTP_DISABLED_TOOLS`、`ELK_HTTP_ADMIN_UI`、`ELK_ADMIN_USERNAME`、`ELK_ADMIN_PASSWORD` / `ELK_ADMIN_PASSWORD_HASH`、`ELK_ADMIN_SESSION_TTL`、`ELK_HTTP_ADMIN_ORIGIN`、`ELK_HTTP_TRUSTED_PROXIES`、`ELK_HTTP_ALLOWED_ORIGINS`、`ELK_HTTP_CERT` / `ELK_HTTP_KEY` | 控制台开关（默认 1）、初始管理员引导密码与会话 TTL、写接口公开 Origin、可信反代网段；证书等文件放在 `config/`（容器内 `/config`） |
 
 也可以继续用文件：`config/envs.json`（环境；密码可直接写明文，也可写 `env:变量名` 引用 `.env` 中的值）和 `config/tokens.json`（成员 token）。两种方式同时存在时，ELK 环境以环境变量为准（`.env` 中留着 `ELK_ENVS` / `ELK_ENVIRONMENTS` 时 `envs.json` 不生效，用文件时要注释掉模板里的这几行），成员 token 合并生效。通过管理控制台新增的成员写入数据卷中的 `/data/tokens.json`，权限为 `0600`，修改后即时生效。已有 `/config/tokens.json` 与环境变量作为只读来源合并展示；只读配置可在控制台生成修改片段。
 

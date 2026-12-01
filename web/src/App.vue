@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import AppShell from '@/components/layout/AppShell.vue';
 import DrawerHost from '@/components/layout/DrawerHost.vue';
 import LoginView from '@/components/layout/LoginView.vue';
@@ -16,7 +16,7 @@ import { StorageView } from '@/views/storage';
 import { SystemView } from '@/views/system';
 import { WorkbenchView } from '@/views/workbench';
 
-const { authenticated, checking, restoreError, restoreSession } = useAuth();
+const { authenticated, checking, mustChangePassword, restoreError, init } = useAuth();
 const { currentPage } = useNav();
 const { fetchTasks, resetTasks, stopPolling } = useTasks();
 const { close: closeDrawer } = useDrawer();
@@ -24,8 +24,10 @@ const { close: closeDrawer } = useDrawer();
 // Ensure initial theme attribute is applied on html element
 useTheme();
 
-watch(authenticated, (isAuthed) => {
-  if (isAuthed) {
+const canEnterConsole = computed(() => authenticated.value && !mustChangePassword.value);
+
+watch(canEnterConsole, (ready) => {
+  if (ready) {
     void fetchTasks(true).catch(() => undefined);
   } else {
     closeDrawer();
@@ -33,7 +35,9 @@ watch(authenticated, (isAuthed) => {
   }
 });
 
-onMounted(restoreSession);
+onMounted(() => {
+  void init();
+});
 
 onBeforeUnmount(() => {
   stopPolling();
@@ -41,19 +45,21 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <LoginView v-if="!authenticated && !checking && !restoreError" />
-
-  <section v-else-if="!authenticated" class="login-screen">
+  <section v-if="checking || (!authenticated && restoreError)" class="login-screen">
     <div class="login-box">
       <div class="flex gap-2-5">
         <div class="brand-mark brand-mark-lg">E</div>
         <span class="brand-name brand-name-lg">elk-mcp</span>
       </div>
       <p v-if="restoreError && !checking" role="alert">{{ restoreError }}</p>
-      <button v-if="restoreError && !checking" class="btn" @click="restoreSession">重试</button>
-      <p v-else class="muted">正在恢复管理员会话...</p>
+      <button v-if="restoreError && !checking" type="button" class="btn" @click="init">
+        重试
+      </button>
+      <p v-else class="muted">正在检查管理员会话...</p>
     </div>
   </section>
+
+  <LoginView v-else-if="!canEnterConsole" />
 
   <AppShell v-else>
     <OverviewView v-if="currentPage === 'overview'" />
@@ -63,7 +69,7 @@ onBeforeUnmount(() => {
     <SystemView v-else-if="currentPage === 'system'" />
   </AppShell>
 
-  <DrawerHost v-if="authenticated" />
+  <DrawerHost v-if="canEnterConsole" />
   <ConfirmModal />
   <ToastHost />
 </template>

@@ -1,6 +1,6 @@
 /**
- * Typed HTTP client for all 20 /api/admin/* endpoints.
- * Stores Bearer token exclusively in sessionStorage["elk_admin_bearer_token"].
+ * Typed HTTP client for all /api/admin/* endpoints.
+ * Authenticates exclusively via HttpOnly SameSite=Strict Session Cookie (credentials: 'same-origin').
  */
 
 import type {
@@ -8,8 +8,11 @@ import type {
   AdminToolName,
   AuditLogQuery,
   AuditLogResponse,
+  AuthStatusResponse,
   CallsLogQuery,
   CallsLogResponse,
+  ChangePasswordRequest,
+  ChangePasswordResponse,
   CloneRepoRequest,
   CreateTokenRequest,
   DeleteTokenRequest,
@@ -20,6 +23,8 @@ import type {
   GcDryRunRequest,
   GcDryRunResponse,
   GcExecuteRequest,
+  LoginRequest,
+  LogoutResponse,
   MeResponse,
   OpLogFileResponse,
   OpLogFilesResponse,
@@ -33,7 +38,6 @@ import type {
   TokensListResponse,
 } from '@/types/api';
 
-export const TOKEN_STORAGE_KEY = 'elk_admin_bearer_token';
 const API_BASE = '/api/admin';
 
 export class ApiError extends Error {
@@ -63,30 +67,6 @@ export class ApiError extends Error {
   }
 }
 
-export function getStoredToken(): string {
-  try {
-    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
-}
-
-export function setStoredToken(token: string): void {
-  try {
-    window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-  } catch {
-    // sessionStorage unavailable
-  }
-}
-
-export function clearStoredToken(): void {
-  try {
-    window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-  } catch {
-    // sessionStorage unavailable
-  }
-}
-
 let unauthorizedHandler: ((err: ApiError) => void) | null = null;
 
 export function registerUnauthorizedHandler(fn: (err: ApiError) => void): void {
@@ -97,7 +77,6 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'PUT';
   body?: unknown;
   query?: Record<string, string | number | boolean | undefined | null>;
-  tokenOverride?: string;
   skipUnauthorizedHook?: boolean;
   signal?: AbortSignal;
 }
@@ -123,15 +102,24 @@ function parseErrorPayload(
   payload: unknown,
   retryAfterHeader: string | null,
 ): ApiError {
-  const retryAfter = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : null;
-  const parsedRetry = retryAfter !== null && Number.isFinite(retryAfter) ? retryAfter : null;
+  const headerRetry = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : null;
+  let parsedRetry =
+    headerRetry !== null && Number.isFinite(headerRetry) && headerRetry > 0 ? headerRetry : null;
 
   if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>;
     const auditWarning =
       typeof obj.audit_warning === 'string' ? obj.audit_warning : null;
+    if (
+      parsedRetry === null &&
+      typeof obj.retry_after === 'number' &&
+      Number.isFinite(obj.retry_after) &&
+      obj.retry_after > 0
+    ) {
+      parsedRetry = Math.ceil(obj.retry_after);
+    }
 
-    // 1. Admin API shape: { error: string, audit_warning?: string | null }
+    // 1. Admin API shape: { error: string, audit_warning?: string | null, retry_after?: number }
     if (typeof obj.error === 'string' && obj.error.trim()) {
       return new ApiError(status, obj.error, {
         auditWarning,
@@ -174,14 +162,10 @@ export async function adminFetch<T>(
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const token = options.tokenOverride ?? getStoredToken();
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
   let bodyStr: string | undefined;
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json; charset=utf-8';
@@ -192,7 +176,7 @@ export async function adminFetch<T>(
     method,
     headers,
     body: bodyStr,
-    credentials: 'omit',
+    credentials: 'same-origin',
     cache: 'no-store',
     signal: options.signal,
   });
@@ -243,13 +227,49 @@ export function formatApiError(err: unknown, fallback = '操作失败'): string 
   return fallback;
 }
 
-/* ===== 20 Endpoint Typed Wrappers ===== */
+/* ===== Auth Endpoints ===== */
+
+// GET /api/admin/auth/status
+export function getAuthStatus(): Promise<AuthStatusResponse> {
+  return adminFetch<AuthStatusResponse>('/auth/status', {
+    skipUnauthorizedHook: true,
+  });
+}
+
+// POST /api/admin/auth/login
+export function authLogin(req: LoginRequest): Promise<MeResponse> {
+  return adminFetch<MeResponse>('/auth/login', {
+    method: 'POST',
+    body: req,
+    skipUnauthorizedHook: true,
+  });
+}
+
+// POST /api/admin/auth/logout
+export function authLogout(): Promise<LogoutResponse> {
+  return adminFetch<LogoutResponse>('/auth/logout', {
+    method: 'POST',
+    body: {},
+    skipUnauthorizedHook: true,
+  });
+}
+
+// POST /api/admin/auth/password
+export function changeAdminPassword(
+  req: ChangePasswordRequest,
+): Promise<ChangePasswordResponse> {
+  return adminFetch<ChangePasswordResponse>('/auth/password', {
+    method: 'POST',
+    body: req,
+  });
+}
+
+/* ===== Admin Console Endpoint Typed Wrappers ===== */
 
 // 1. GET /api/admin/me
-export function getMe(tokenOverride?: string): Promise<MeResponse> {
+export function getMe(opts?: { skipUnauthorizedHook?: boolean }): Promise<MeResponse> {
   return adminFetch<MeResponse>('/me', {
-    tokenOverride,
-    skipUnauthorizedHook: Boolean(tokenOverride),
+    skipUnauthorizedHook: opts?.skipUnauthorizedHook ?? false,
   });
 }
 

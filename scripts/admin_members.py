@@ -10,6 +10,7 @@ import uuid
 import shutil
 
 import admin_audit
+import admin_users
 
 
 class RequestError(ValueError):
@@ -69,7 +70,7 @@ def listing(http):
     return {"items": items, "coverage": stats["coverage"]}
 
 
-def edit(http, actor, bearer, method, name, data):
+def edit(http, actor, bearer, method, name, data, current_user=None):
     action = {"POST": "token.create", "PATCH": "token.update", "DELETE": "token.delete"}[method]
     if data.get("rotate") is True:
         action = "token.rotate"
@@ -77,14 +78,30 @@ def edit(http, actor, bearer, method, name, data):
     operation_id = uuid.uuid4().hex
     data = dict(data)
     version = data.pop("version", None)
+    is_session = bool(current_user and current_user.get("auth_mode") == "session")
     try:
         with http.TOKENS.lock:
             store = http.TOKENS
-            store._load()
-            fingerprint = http.sha256(bearer)
-            current = next((r for r in store.items if hmac.compare_digest(r["sha256"], fingerprint)), None)
-            if not current or current["name"] != actor or not current["admin"]:
-                raise RequestError(403, "管理员凭据已变更")
+            try:
+                store._load()
+            except FileNotFoundError:
+                if not is_session:
+                    raise
+            if is_session:
+                sys_user = admin_users.get_user(actor, http_mod=http)
+                if not sys_user or sys_user.get("disabled"):
+                    raise RequestError(403, "管理员凭据已变更")
+                current = {
+                    "name": sys_user["username"],
+                    "admin": True,
+                    "prod": bool(sys_user.get("prod")),
+                    "code": bool(sys_user.get("code")),
+                }
+            else:
+                fingerprint = http.sha256(bearer)
+                current = next((r for r in store.items if hmac.compare_digest(r["sha256"], fingerprint)), None)
+                if not current or current["name"] != actor or not current["admin"]:
+                    raise RequestError(403, "管理员凭据已变更")
             doc, other = sources(http)
             members = rows(doc)
             if not target or target == "anonymous" or len(target) > 128 or any(ord(c) < 32 or c == "/" for c in target):
@@ -130,7 +147,7 @@ def edit(http, actor, bearer, method, name, data):
                 if ((method == "POST" or data.get("code") is True or data.get("rotate") is True)
                         and after["code"] and not current["code"]):
                     raise RequestError(403, "无权授予或轮换源码（code）权限")
-            if target == actor and record.get("disabled"):
+            if not is_session and target == actor and record.get("disabled"):
                 raise RequestError(409, "不能停用自己")
             snapshot = http.token_items([r for r, _ in other] + members)
             seen = set()
@@ -141,7 +158,7 @@ def edit(http, actor, bearer, method, name, data):
                     if member["admin"] and member["name"] != "anonymous":
                         effective_admins.append(member["name"])
                 seen.add(fingerprint)
-            if not effective_admins:
+            if not effective_admins and not admin_users.has_active_admin(http_mod=http):
                 raise RequestError(409, "必须保留有效管理员")
             diff = {"before": before, "after": None if method == "DELETE" else flags(record)}
             response = {"name": target}

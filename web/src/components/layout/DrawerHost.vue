@@ -6,6 +6,7 @@ import { CallDetailDrawer } from '@/views/audit';
 import { CloneDrawer, GcDrawer } from '@/views/storage';
 import { MemberFormDrawer, TokenRevealDrawer } from '@/views/system';
 import { PrepareDrawer } from '@/views/workbench';
+import ChangePasswordDrawer from './ChangePasswordDrawer.vue';
 import TaskDetailDrawer from './TaskDetailDrawer.vue';
 import TasksDrawer from './TasksDrawer.vue';
 
@@ -45,7 +46,12 @@ onBeforeUnmount(() => {
     :class="{ open: isOpen }"
     @click="onBackdropClick"
   >
-    <aside class="drawer" role="dialog" aria-modal="true">
+    <aside
+      class="drawer"
+      :class="{ 'drawer-wide': current?.type === 'token-reveal' }"
+      role="dialog"
+      aria-modal="true"
+    >
       <TasksDrawer
         v-if="current?.type === 'tasks'"
         :can-go-back="canGoBack"
@@ -97,6 +103,12 @@ onBeforeUnmount(() => {
       <PrepareDrawer
         v-else-if="current?.type === 'prepare'"
         :payload="current.data"
+        :can-go-back="canGoBack"
+        @close="close"
+        @back="back"
+      />
+      <ChangePasswordDrawer
+        v-else-if="current?.type === 'change-password'"
         :can-go-back="canGoBack"
         @close="close"
         @back="back"

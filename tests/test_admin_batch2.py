@@ -219,7 +219,7 @@ class MaintenanceTests(unittest.TestCase):
         with ThreadPoolExecutor(2) as pool:
             created = list(pool.map(lambda name: self.call("POST", "tokens", {"name": name}), ["a", "b"]))
         self.assertEqual([s for s, _ in created], [200, 200])
-        self.assertEqual(set(created[0][1]["clients"]), {"Claude Code","Codex","Cursor","CC Switch"})
+        self.assertEqual(set(created[0][1]["clients"]), {"Claude Code", "Codex", "Gemini CLI", "Antigravity", "CC Switch", "Cursor"})
         if os.name != "nt":
             self.assertEqual(self.tokens_path.stat().st_mode & 0o777, 0o600)
         plain = created[0][1]["token"]

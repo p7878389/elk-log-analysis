@@ -12,7 +12,7 @@ const emit = defineEmits<{
 
 const { user, tokensStorage, logout } = useAuth();
 const { navigate } = useNav();
-const { openTasksDrawer, close: closeDrawer } = useDrawer();
+const { openTasksDrawer, openChangePasswordDrawer, close: closeDrawer } = useDrawer();
 const { resetTasks } = useTasks();
 
 const storageSummary = computed(() => {
@@ -32,11 +32,16 @@ function goTasks(): void {
   openTasksDrawer();
 }
 
-function onLogout(): void {
+function goChangePassword(): void {
+  emit('close');
+  openChangePasswordDrawer();
+}
+
+async function onLogout(): Promise<void> {
   emit('close');
   closeDrawer();
   resetTasks();
-  logout();
+  await logout();
 }
 </script>
 
@@ -59,6 +64,15 @@ function onLogout(): void {
     </button>
     <button type="button" class="popover-item" role="menuitem" @click="goTasks">
       查看后台任务
+    </button>
+    <button
+      id="change-password-btn"
+      type="button"
+      class="popover-item"
+      role="menuitem"
+      @click="goChangePassword"
+    >
+      修改密码
     </button>
     <button
       id="logout-btn"

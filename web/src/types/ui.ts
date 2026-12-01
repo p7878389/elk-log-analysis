@@ -93,9 +93,13 @@ export interface DrawerPayloadMap {
     name: string;
     applied: boolean;
     token: string;
+    code: boolean;
+    prod: boolean;
+    admin?: boolean;
     clients?: Record<string, string>;
     snippet?: TokenSnippet;
   };
+  'change-password': Record<string, never>;
   clone: {
     onSubmitted?: () => void;
   };

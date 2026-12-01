@@ -27,6 +27,8 @@ token 权限：prod=false（默认）的成员查询生产日志会被拒绝，c
 admin=false（默认）的成员调用 elk_doctor 时 fix 会被剥离，只能诊断不能修复，也不能手动触发仓库同步；
 code=false 的成员不能使用 code_* 与 /gitnexus/mcp（不能查看源码）。
 """
+import argparse
+import getpass
 import hashlib
 import hmac
 import http.client
@@ -48,6 +50,7 @@ import envfile  # noqa: E402
 envfile.apply_from_argv()  # 必须在导入 elk_core 之前：其 CONFIG_PATH 在导入时读取 ELK_CONFIG
 import mcp_server as mcp  # noqa: E402
 import admin_api  # noqa: E402
+import admin_users  # noqa: E402
 
 HOST = os.environ.get("ELK_HTTP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ELK_HTTP_PORT") or 8765)
@@ -641,11 +644,104 @@ def gen_token(name):
     print("  " + json.dumps({"name": name, "sha256": sha256(token), "prod": False, "admin": False}))
 
 
+def _cli_admin_user(argv):
+    parser = argparse.ArgumentParser(prog="mcp_http.py admin-user", description="管理控制台系统管理员账号维护")
+    sub = parser.add_subparsers(dest="action")
+
+    for cmd_name in ("set-password", "reset-password"):
+        p = sub.add_parser(cmd_name, help="创建或重置管理员登录密码")
+        p.add_argument("username", help="管理员用户名（如 admin）")
+        grp = p.add_mutually_exclusive_group()
+        grp.add_argument("--password", help="显式指定新密码（至少 10 位且包含字母和数字）")
+        grp.add_argument("--generate", action="store_true", help="生成 16 位随机初始密码并在终端显示一次")
+        p.add_argument("--must-change", action="store_true", help="要求首次登录后强制修改密码")
+        p.add_argument("--no-prod", action="store_true", help="不授予生产环境查询权限")
+        p.add_argument("--no-code", action="store_true", help="不授予源码查看权限")
+
+    sub.add_parser("list", help="列出当前已配置的管理员账号")
+
+    args = parser.parse_args(argv)
+    mod = sys.modules[__name__]
+    if args.action == "list":
+        try:
+            users = admin_users.list_users(http_mod=mod)
+        except (ValueError, OSError) as exc:
+            sys.exit("读取管理员账号失败: %s" % exc)
+        path = admin_users.users_file_path(http_mod=mod)
+        if not users:
+            print("尚未配置管理员账号（存储路径: %s）" % path)
+            return
+        print("管理员账号（%s）：" % path)
+        for u in users:
+            print("  - %s (prod=%s, code=%s, disabled=%s, must_change_password=%s, updated_at=%s)" % (
+                u["username"], u["prod"], u["code"], u["disabled"],
+                u["must_change_password"], u["updated_at"] or "-",
+            ))
+        return
+
+    if args.action in ("set-password", "reset-password"):
+        err = admin_users.validate_username(args.username)
+        if err:
+            sys.exit("用户名无效: %s" % err)
+        generated = False
+        if args.generate:
+            password = admin_users.generate_initial_password(16)
+            generated = True
+        elif args.password is not None:
+            password = args.password
+            policy_err = admin_users.validate_password_policy(password)
+            if policy_err:
+                sys.exit("密码不符合强度要求: %s" % policy_err)
+        else:
+            if not sys.stdin.isatty():
+                sys.exit("非交互终端请指定 --password <密码> 或 --generate")
+            password = getpass.getpass("请输入新密码（至少 10 位，包含字母和数字）: ")
+            confirm = getpass.getpass("请再次输入新密码: ")
+            if password != confirm:
+                sys.exit("两次输入的密码不一致")
+            policy_err = admin_users.validate_password_policy(password)
+            if policy_err:
+                sys.exit("密码不符合强度要求: %s" % policy_err)
+        try:
+            rec = admin_users.set_user_password(
+                args.username,
+                password=password,
+                prod=not args.no_prod,
+                code=not args.no_code,
+                disabled=False,
+                must_change_password=bool(args.must_change),
+                http_mod=mod,
+            )
+        except (ValueError, OSError) as exc:
+            sys.exit("保存管理员密码失败: %s" % exc)
+        path = admin_users.users_file_path(http_mod=mod)
+        print("管理员账号已更新: %s (prod=%s, code=%s, must_change_password=%s)" % (
+            rec["username"], rec["prod"], rec["code"], rec["must_change_password"],
+        ))
+        if generated:
+            print("初始密码（只显示这一次，请妥善保存）：\n")
+            print("  %s\n" % password)
+        print("已写入: %s（已吊销该账号既有会话）" % path)
+        return
+
+    parser.print_help()
+    sys.exit(2)
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "gen-token":
         if len(sys.argv) != 3:
             sys.exit("用法: mcp_http.py gen-token <成员名>")
         return gen_token(sys.argv[2])
+    if len(sys.argv) >= 2 and sys.argv[1] == "admin-user":
+        return _cli_admin_user(sys.argv[2:])
+    if ADMIN_UI:
+        try:
+            bootstrapped = admin_users.ensure_bootstrap(sys.modules[__name__])
+        except (ValueError, OSError) as exc:
+            sys.exit("初始化管理控制台管理员账号失败: %s" % exc)
+        if bootstrapped:
+            log("已从环境变量初始化管理控制台管理员账号: %s" % bootstrapped)
     if not NO_AUTH and not TOKENS:
         sys.exit("未配置 ELK_HTTP_TOKENS 或 ELK_HTTP_TOKENS_FILE。团队共享必须启用 token 鉴权；"
                  "若前面已有反向代理做鉴权，可设置 ELK_HTTP_NO_AUTH=1。")

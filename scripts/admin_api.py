@@ -1,14 +1,18 @@
 """管理员控制台的静态资源和 HTTP 路由。"""
+import json
 import os
 import urllib.parse
 import sqlite3
 import admin_tasks
 import admin_maintenance
+import admin_users
 
 from admin_auth import (
     AuthRateLimiter, FORBIDDEN_WRITE_LIMITER, LOOPBACK_HOSTS, RATE_LIMITER,
-    authenticate_admin, check_write_origin, client_ip,
-    normalize_origin, resolve_admin_origins, _tokens_writable_info,
+    SESSION_COOKIE_NAME, authenticate_admin, build_session_cookie,
+    check_auth_origin, check_write_origin, client_ip, is_secure_request,
+    normalize_origin, parse_session_cookie, resolve_admin_origins,
+    resolve_mcp_base_url, _tokens_writable_info,
 )
 from admin_audit import (
     AUDIT_LOG_BACKUPS, AUDIT_LOG_MAX, AuditWriteError, admin_audit_path, query_call_logs, read_admin_audit, write_admin_audit,
@@ -150,17 +154,155 @@ def handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None):
         return _send_json(handler, 500, {"error": "管理接口处理失败"})
 
 
+def _gitnexus_enabled(http_mod):
+    if bool(getattr(http_mod, "GITNEXUS", False)) or bool(getattr(http_mod, "GITNEXUS_MCP", False)):
+        return True
+    return (os.environ.get("ELK_GITNEXUS_MCP") or "").lower() in ("1", "true", "yes")
+
+
+def _build_me_payload(handler, http_mod, user, server_port=None):
+    origin_policy = resolve_admin_origins(http_mod, server_port=server_port)
+    return {
+        "user": {
+            "name": user["name"],
+            "admin": bool(user.get("admin")),
+            "prod": bool(user.get("prod")),
+            "code": bool(user.get("code")),
+        },
+        "auth_mode": user.get("auth_mode") or "bearer",
+        "must_change_password": bool(user.get("must_change_password")),
+        "session_ttl_sec": admin_users.get_session_ttl(),
+        "mcp_base_url": resolve_mcp_base_url(handler, http_mod, server_port=server_port),
+        "gitnexus_enabled": _gitnexus_enabled(http_mod),
+        "server_version": http_mod.mcp.SERVER_INFO["version"],
+        "write_enabled": origin_policy["write_enabled"],
+        "write_origin_source": origin_policy["source"],
+        "write_origins": origin_policy["origins"],
+        "write_hint": origin_policy["hint"],
+        "tokens_storage": _tokens_writable_info(http_mod),
+        "batch": 3,
+    }
+
+
+def _parse_json_object(body):
+    if not body:
+        return {}, None
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "请求体不是合法 JSON"
+    if not isinstance(data, dict):
+        return None, "请求体必须是 JSON 对象"
+    return data, None
+
+
 def _handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None):
     parsed = urllib.parse.urlsplit(raw_path)
     path = parsed.path.rstrip("/")
     qs = urllib.parse.parse_qs(parsed.query)
 
     endpoint = path[len("/api/admin"):]
+    server_port = handler.server.server_address[1] if getattr(handler, "server", None) else None
+
+    # 0. 登录态公开/预鉴权接口（/auth/status, /auth/login, /auth/logout）
+    if endpoint == "/auth/status":
+        if method != "GET":
+            if body_reader is not None:
+                handler.close_connection = True
+            return _send_json(handler, 405, {"error": "仅支持 GET"}, {"Allow": "GET"})
+        return _send_json(handler, 200, {
+            "server_version": http_mod.mcp.SERVER_INFO["version"],
+            "configured": admin_users.has_configured_users(http_mod=http_mod),
+            "session_ttl_sec": admin_users.get_session_ttl(),
+        })
+
+    if endpoint == "/auth/login":
+        if method != "POST":
+            if body_reader is not None:
+                handler.close_connection = True
+            return _send_json(handler, 405, {"error": "仅支持 POST"}, {"Allow": "POST"})
+        origin_err = check_auth_origin(handler, http_mod)
+        if origin_err:
+            if body_reader is not None:
+                handler.close_connection = True
+            return _send_json(handler, 403, {"error": origin_err})
+        if body_reader is not None:
+            body, ok = body_reader()
+            if not ok:
+                return
+        data, parse_err = _parse_json_object(body)
+        if parse_err:
+            return _send_json(handler, 400, {"error": parse_err})
+        raw_user = data.get("username")
+        raw_pass = data.get("password")
+        if not isinstance(raw_user, str) or not isinstance(raw_pass, str) or not raw_user.strip() or not raw_pass:
+            return _send_json(handler, 400, {"error": "请输入用户名和密码"})
+        username = raw_user.strip()
+        ip = client_ip(handler)
+        blocked, retry_after = admin_users.LOGIN_RATE_LIMITER.check(ip, username)
+        if blocked:
+            write_admin_audit(username, "auth.login", username, False, detail="登录限流 ip=%s" % ip, fail_closed=False)
+            return _send_json(
+                handler,
+                429,
+                {"error": "登录失败次数过多，请 %d 秒后重试" % retry_after, "retry_after": retry_after},
+                {"Retry-After": str(retry_after)},
+            )
+        user, reason, err_msg = admin_users.authenticate_password(username, raw_pass, http_mod=http_mod)
+        if reason == "unconfigured":
+            return _send_json(handler, 503, {"error": err_msg})
+        if reason == "disabled":
+            admin_users.LOGIN_RATE_LIMITER.record_failure(ip, username)
+            write_admin_audit(username, "auth.login", username, False, detail=err_msg, fail_closed=False)
+            return _send_json(handler, 403, {"error": err_msg})
+        if reason != "ok" or not user:
+            admin_users.LOGIN_RATE_LIMITER.record_failure(ip, username)
+            write_admin_audit(username, "auth.login", username, False, detail="用户名或密码错误 ip=%s" % ip, fail_closed=False)
+            return _send_json(handler, 401, {"error": err_msg or "用户名或密码错误"})
+        plain_sid, sid_sha, ttl = admin_users.create_session(
+            user["username"],
+            ip=ip,
+            user_agent=handler.headers.get("User-Agent", ""),
+        )
+        user["auth_mode"] = "session"
+        user["session_sha256"] = sid_sha
+        write_admin_audit(user["name"], "auth.login", user["name"], True, detail="ip=" + ip, fail_closed=False)
+        cookie_hdr = build_session_cookie(plain_sid, ttl, secure=is_secure_request(handler, http_mod))
+        return _send_json(
+            handler,
+            200,
+            _build_me_payload(handler, http_mod, user, server_port=server_port),
+            {"Set-Cookie": cookie_hdr},
+        )
+
+    if endpoint == "/auth/logout":
+        if method != "POST":
+            if body_reader is not None:
+                handler.close_connection = True
+            return _send_json(handler, 405, {"error": "仅支持 POST"}, {"Allow": "POST"})
+        origin_err = check_auth_origin(handler, http_mod)
+        if origin_err:
+            if body_reader is not None:
+                handler.close_connection = True
+            return _send_json(handler, 403, {"error": origin_err})
+        if body_reader is not None:
+            _, ok = body_reader()
+            if not ok:
+                return
+        cookie_token = parse_session_cookie(handler)
+        if cookie_token:
+            sess_user, sess_sha = admin_users.verify_session(cookie_token, http_mod=http_mod)
+            admin_users.revoke_session(plain_token=cookie_token, token_sha256=sess_sha)
+            if sess_user:
+                write_admin_audit(sess_user["name"], "auth.logout", sess_user["name"], True, fail_closed=False)
+        clear_cookie = build_session_cookie("", 0, secure=is_secure_request(handler, http_mod))
+        return _send_json(handler, 200, {"ok": True}, {"Set-Cookie": clear_cookie})
+
     maintenance = endpoint in ("/tool", "/code/prepare", "/storage/index", "/repos/clone", "/tokens", "/tasks", "/storage/gc", "/storage/worktree", "/doctor", "/repos/sync") or endpoint.startswith(("/tokens/", "/tasks/"))
     auth = handler.headers.get("Authorization", "")
     bearer = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
 
-    # 1. 严格具名管理员鉴权（含 IP 401 限流，无视 NO_AUTH）
+    # 1. 严格具名管理员鉴权（Session Cookie 优先，兼容 Bearer Token，含 IP 401 限流，无视 NO_AUTH）
     user, err_code, err_msg, err_headers, _ = authenticate_admin(handler, http_mod)
     if err_code:
         if body_reader is not None:
@@ -178,12 +320,18 @@ def _handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None)
                 write_admin_audit(member["name"], endpoint, endpoint, False, detail=err_msg, fail_closed=False)
         return _send_json(handler, err_code, {"error": err_msg}, err_headers)
 
+    # 1.5 首次登录强制改密门禁
+    if user.get("must_change_password") and endpoint not in ("/me", "/auth/password", "/auth/logout"):
+        if body_reader is not None:
+            handler.close_connection = True
+        return _send_json(handler, 403, {"error": "首次登录请先修改初始密码", "must_change_password": True})
+
     # 2. 写接口严格同源校验
     origin_err = check_write_origin(handler, http_mod, method)
     if origin_err:
         if body_reader is not None:
             handler.close_connection = True
-        if maintenance:
+        if maintenance or endpoint == "/auth/password":
             write_admin_audit(user["name"], endpoint, endpoint, False, detail=origin_err, fail_closed=False)
         return _send_json(handler, 403, {"error": origin_err})
 
@@ -192,32 +340,41 @@ def _handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None)
         if not ok:
             return
 
+    if endpoint == "/auth/password":
+        if method != "POST":
+            return _send_json(handler, 405, {"error": "仅支持 POST"}, {"Allow": "POST"})
+        if user.get("auth_mode") != "session":
+            return _send_json(handler, 403, {"error": "仅支持系统管理员会话修改登录密码"})
+        data, parse_err = _parse_json_object(body)
+        if parse_err:
+            return _send_json(handler, 400, {"error": parse_err})
+        current_password = data.get("current_password")
+        new_password = data.get("new_password")
+        if not isinstance(current_password, str) or not isinstance(new_password, str) or not current_password or not new_password:
+            return _send_json(handler, 400, {"error": "请输入当前密码和新密码"})
+        ok_change, change_err = admin_users.change_password(
+            user["username"],
+            current_password,
+            new_password,
+            keep_session_sha256=user.get("session_sha256"),
+            http_mod=http_mod,
+        )
+        if not ok_change:
+            write_admin_audit(user["name"], "auth.change_password", user["name"], False, detail=change_err, fail_closed=False)
+            return _send_json(handler, 400, {"error": change_err})
+        write_admin_audit(user["name"], "auth.change_password", user["name"], True, detail="已吊销其他设备会话", fail_closed=False)
+        return _send_json(handler, 200, {"ok": True, "must_change_password": False})
+
     if maintenance:
         status, payload = admin_maintenance.dispatch(http_mod, user, bearer, method, endpoint, body)
         if status == 200 and payload.get("token"):
             origin = normalize_origin(handler.headers.get("Origin"))[1]
-            payload["clients"] = admin_maintenance.client_configs(origin + http_mod.PATH)
+            base_url = origin or resolve_mcp_base_url(handler, http_mod, server_port=server_port)
+            payload["clients"] = admin_maintenance.client_configs(base_url + http_mod.PATH)
         return _send_json(handler, status, payload)
 
-    server_port = handler.server.server_address[1] if getattr(handler, "server", None) else None
-
     if method == "GET" and path == "/api/admin/me":
-        origin_policy = resolve_admin_origins(http_mod, server_port=server_port)
-        return _send_json(handler, 200, {
-            "user": {
-                "name": user["name"],
-                "admin": bool(user.get("admin")),
-                "prod": bool(user.get("prod")),
-                "code": bool(user.get("code")),
-            },
-            "server_version": http_mod.mcp.SERVER_INFO["version"],
-            "write_enabled": origin_policy["write_enabled"],
-            "write_origin_source": origin_policy["source"],
-            "write_origins": origin_policy["origins"],
-            "write_hint": origin_policy["hint"],
-            "tokens_storage": _tokens_writable_info(http_mod),
-            "batch": 3,
-        })
+        return _send_json(handler, 200, _build_me_payload(handler, http_mod, user, server_port=server_port))
 
     if method == "GET" and path == "/api/admin/storage":
         refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")

@@ -174,6 +174,20 @@ function New-AdminToken {
   return $token
 }
 
+# 首次启动且未配置管理员密码时，初始化 /data/admin_users.json 并生成一次性初始密码（首次登录强制改密）
+function Initialize-AdminUser {
+  $adminUser = Get-Setting "ELK_ADMIN_USERNAME"
+  if (-not $adminUser) { $adminUser = "admin" }
+  $out = & docker compose run --rm --no-deps -T elk-mcp python /app/scripts/mcp_http.py admin-user set-password $adminUser --generate --must-change
+  if ($LASTEXITCODE -ne 0) { Fail "初始化管理控制台管理员账号失败" }
+  $pass = $null
+  foreach ($l in $out) {
+    if (-not $pass -and $l -match "^  ([A-Za-z0-9]{10,})$") { $pass = $Matches[1] }
+  }
+  if (-not $pass) { Fail "无法解析初始管理员密码输出：$($out -join "`n")" }
+  return @{ User = $adminUser; Pass = $pass }
+}
+
 function Wait-Healthy {
   $id = Invoke-Docker compose ps -q elk-mcp
   for ($i = 0; $i -lt 30; $i++) {
@@ -209,6 +223,12 @@ function Invoke-Up {
     $registered = Invoke-Docker compose run --rm --no-deps -T elk-mcp python -c 'import os,sys;print(int(os.path.isfile(sys.argv[1])))' $file
     if ($registered -ne '1') { $token = New-AdminToken }
   }
+  $adminInit = $null
+  $adminUi = Get-Setting "ELK_HTTP_ADMIN_UI"
+  if (($adminUi -notin @("0", "false", "no")) -and -not (Get-Setting "ELK_ADMIN_PASSWORD") -and -not (Get-Setting "ELK_ADMIN_PASSWORD_HASH")) {
+    $hasAdmin = Invoke-Docker compose run --rm --no-deps -T elk-mcp python -c 'import sys; sys.path.insert(0, "/app/scripts"); import admin_users; print(int(admin_users.has_configured_users()))'
+    if ($hasAdmin -ne '1') { $adminInit = Initialize-AdminUser }
+  }
   Invoke-Docker compose up -d
   # 已在运行的 elk-mcp 配置没变时 up 不会重建它：gitnexus 换了版本要重启才会加载新文件
   if ($before -and ($before -eq (Invoke-Docker compose ps -q elk-mcp)) -and ($old -ne (Invoke-Docker exec $before readlink -f /opt/gitnexus/current))) { Invoke-Docker compose restart elk-mcp }
@@ -221,6 +241,14 @@ function Invoke-Up {
   Write-Host "管理控制台 $origin/admin/  MCP $origin/mcp"
   if (-not $domain -and -not (Get-Setting "ELK_HTTP_ADMIN_ORIGIN")) { Write-Host "管理写操作需设置 ELK_HTTP_ADMIN_ORIGIN" }
   if (((Get-Setting "COMPOSE_PROFILES") -split ',' -contains 'tls') -and -not (Get-Setting "ELK_HTTP_TRUSTED_PROXIES")) { Write-Host "请配置可信反代地址以按客户端限流" }
+  if ($adminInit) {
+    Write-Host "已初始化管理控制台管理员账号（首次登录需修改密码，仅显示这一次，请妥善保存）："
+    Write-Host ""
+    Write-Host "  用户名: $($adminInit.User)"
+    Write-Host "  初始密码: $($adminInit.Pass)"
+    Write-Host ""
+    Write-Host "重置密码：docker compose exec elk-mcp python /app/scripts/mcp_http.py admin-user reset-password $($adminInit.User)"
+  }
   if ($token) {
     Write-Host "已生成管理员 token（prod、admin 权限，只显示这一次，请妥善保存）："
     Write-Host ""

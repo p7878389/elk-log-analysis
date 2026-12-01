@@ -22,6 +22,37 @@ export interface TokensStorageInfo {
   reason: string;
 }
 
+export type AuthMode = 'session' | 'bearer';
+
+/* GET /api/admin/auth/status */
+export interface AuthStatusResponse {
+  server_version: string;
+  configured: boolean;
+  session_ttl_sec: number;
+}
+
+/* POST /api/admin/auth/login */
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+/* POST /api/admin/auth/logout */
+export interface LogoutResponse {
+  ok: boolean;
+}
+
+/* POST /api/admin/auth/password */
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+}
+
+export interface ChangePasswordResponse {
+  ok: boolean;
+  must_change_password: boolean;
+}
+
 /* 1. GET /api/admin/me */
 export interface MeResponse {
   user: AdminUser;
@@ -32,6 +63,11 @@ export interface MeResponse {
   write_hint: string;
   tokens_storage: TokensStorageInfo;
   batch: number;
+  auth_mode: AuthMode;
+  must_change_password: boolean;
+  session_ttl_sec: number;
+  mcp_base_url: string;
+  gitnexus_enabled: boolean;
 }
 
 /* Snapshot wrapper */

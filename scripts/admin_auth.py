@@ -1,13 +1,17 @@
-"""管理员身份校验、可信代理、限流和写请求同源策略。"""
+"""管理员身份校验、Session Cookie、可信代理、限流和写请求同源策略。"""
 import ipaddress
 import math
 import os
+import ssl
 import threading
 import time
 import urllib.parse
 
+import admin_users
+
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+SESSION_COOKIE_NAME = "elk_admin_session"
 
 
 def normalize_origin(raw):
@@ -230,25 +234,166 @@ RATE_LIMITER = AuthRateLimiter()
 FORBIDDEN_WRITE_LIMITER = AuthRateLimiter()
 
 
+def parse_session_cookie(handler, name=SESSION_COOKIE_NAME):
+    """从请求 Cookie 头安全提取指定名称的 Cookie 值。"""
+    headers = getattr(handler, "headers", None)
+    if headers is None:
+        return ""
+    raw_list = headers.get_all("Cookie") if hasattr(headers, "get_all") else None
+    if not raw_list:
+        single = headers.get("Cookie", "")
+        raw_list = [single] if single else []
+    for header_val in raw_list:
+        if not header_val:
+            continue
+        for part in header_val.split(";"):
+            part = part.strip()
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            if k.strip() == name:
+                val = v.strip()
+                if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                    val = val[1:-1]
+                return val
+    return ""
+
+
+def _peer_is_trusted_proxy(handler, environ=None):
+    nets = _trusted_networks(environ)
+    if not nets:
+        return False
+    peer_raw = handler.client_address[0] if getattr(handler, "client_address", None) else "127.0.0.1"
+    peer = _clean_ip(peer_raw) or str(peer_raw)
+    try:
+        peer_addr = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    return any(peer_addr in net for net in nets)
+
+
+def is_secure_request(handler, http_mod, environ=None):
+    """判断当前请求是否位于 HTTPS 链路（直连 TLS、ELK_HTTP_CERT、ELK_DOMAIN 或可信反代 X-Forwarded-Proto=https）。"""
+    env = os.environ if environ is None else environ
+    if env.get("ELK_HTTP_CERT") or (env.get("ELK_DOMAIN") or "").strip():
+        return True
+    if isinstance(getattr(handler, "connection", None), ssl.SSLSocket):
+        return True
+    if _peer_is_trusted_proxy(handler, environ=env):
+        proto = (handler.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if proto == "https":
+            return True
+    return False
+
+
+def build_session_cookie(token_value, max_age, secure=False):
+    attrs = [
+        "%s=%s" % (SESSION_COOKIE_NAME, token_value or ""),
+        "HttpOnly",
+        "SameSite=Strict",
+        "Path=/",
+        "Max-Age=%d" % max(0, int(max_age)),
+    ]
+    if secure:
+        attrs.append("Secure")
+    return "; ".join(attrs)
+
+
+def resolve_mcp_base_url(handler, http_mod, server_port=None, environ=None):
+    """解析公开访问的 MCP 基础 URL（不含尾部斜杠）：ELK_DOMAIN -> 首个 ELK_HTTP_ADMIN_ORIGIN -> Host 头 -> 服务监听地址。"""
+    env = os.environ if environ is None else environ
+    domain = (env.get("ELK_DOMAIN") or "").strip()
+    if domain:
+        cand = domain if "://" in domain else ("https://" + domain)
+        _, text = normalize_origin(cand)
+        if text:
+            return text
+    explicit = (env.get("ELK_HTTP_ADMIN_ORIGIN") or "").strip()
+    if explicit:
+        for item in explicit.split(","):
+            _, text = normalize_origin(item)
+            if text:
+                return text
+    scheme = "https" if is_secure_request(handler, http_mod, environ=env) else "http"
+    headers = getattr(handler, "headers", None)
+    host_hdr = (headers.get("Host") or "").strip() if headers is not None else ""
+    if host_hdr:
+        _, text = normalize_origin("%s://%s" % (scheme, host_hdr))
+        if text:
+            return text
+    host = (getattr(http_mod, "HOST", "") or "127.0.0.1").strip()
+    if host == "0.0.0.0":
+        host = "127.0.0.1"
+    elif host == "::":
+        host = "::1"
+    port = int(server_port or getattr(http_mod, "PORT", 8765))
+    h_fmt = "[%s]" % host if ":" in host and not host.startswith("[") else host
+    _, text = normalize_origin("%s://%s:%d" % (scheme, h_fmt, port))
+    return text or ("%s://%s:%d" % (scheme, h_fmt, port))
+
+
 def authenticate_admin(handler, http_mod, environ=None):
-    """严格具名管理员鉴权：即使 ELK_HTTP_NO_AUTH=1 也拒绝匿名，逐请求校验成员 Token 与 admin=true。
+    """严格具名管理员鉴权：优先校验 Session Cookie，其次兼容具名管理员 Bearer Token；无视 ELK_HTTP_NO_AUTH。
+    未携带任何凭据的请求不计入 401 限流，避免页面初始化探测 /api/admin/me 误触发 429。
     返回 (user, err_code, err_msg, extra_headers, ip)。"""
     ip = client_ip(handler, environ)
     blocked, retry_after = RATE_LIMITER.check(ip)
     if blocked:
         return None, 429, "鉴权失败次数过多，请 %d 秒后重试" % retry_after, {"Retry-After": str(retry_after)}, ip
-    auth = handler.headers.get("Authorization", "")
-    token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
-    tokens_store = getattr(http_mod, "TOKENS", None)
-    user = tokens_store.lookup(token) if (token and tokens_store is not None) else None
-    if not user or not user.get("name") or user.get("name") == "anonymous":
+
+    cookie_token = parse_session_cookie(handler)
+    if cookie_token:
+        user, _ = admin_users.verify_session(cookie_token, http_mod=http_mod, environ=environ)
+        if user:
+            return user, None, None, None, ip
         RATE_LIMITER.record_failure(ip)
-        msg = ("未配置成员 token 表，无法登录管理控制台"
-               if tokens_store is None else "未授权：请提供有效的管理员 Bearer token")
-        return None, 401, msg, {"WWW-Authenticate": 'Bearer realm="elk-admin"'}, ip
-    if user.get("admin") is not True:
-        return None, 403, "无权限：管理控制台仅限管理员（admin=true）访问", None, ip
-    return user, None, None, None, ip
+        clear_hdr = build_session_cookie("", 0, secure=is_secure_request(handler, http_mod, environ=environ))
+        return None, 401, "会话已过期或无效，请重新登录", {"Set-Cookie": clear_hdr}, ip
+
+    auth = (handler.headers.get("Authorization") or "").strip()
+    if auth:
+        token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+        tokens_store = getattr(http_mod, "TOKENS", None)
+        user = tokens_store.lookup(token) if (token and tokens_store is not None) else None
+        if not user or not user.get("name") or user.get("name") == "anonymous":
+            RATE_LIMITER.record_failure(ip)
+            msg = ("未配置成员 token 表，无法登录管理控制台"
+                   if tokens_store is None else "未授权：请提供有效的管理员 Bearer token")
+            return None, 401, msg, {"WWW-Authenticate": 'Bearer realm="elk-admin"'}, ip
+        if user.get("admin") is not True:
+            return None, 403, "无权限：管理控制台仅限管理员（admin=true）访问", None, ip
+        result_user = dict(user)
+        result_user["auth_mode"] = "bearer"
+        result_user["must_change_password"] = False
+        return result_user, None, None, None, ip
+
+    return None, 401, "未授权：请先登录管理控制台", {"WWW-Authenticate": 'Bearer realm="elk-admin"'}, ip
+
+
+def check_auth_origin(handler, http_mod, environ=None):
+    """登录/登出同源校验：允许已配置的公开 Origin，或当浏览器发送 Origin 时精确匹配请求 Host；拒绝跨站 Origin。"""
+    headers = getattr(handler, "headers", None)
+    origin = headers.get("Origin") if headers is not None else None
+    if origin is None:
+        fetch_site = (headers.get("Sec-Fetch-Site") or "").strip().lower() if headers is not None else ""
+        if fetch_site and fetch_site not in ("same-origin", "none"):
+            return "Origin 校验失败：拒绝跨站登录请求"
+        return None
+    origin_key, _ = normalize_origin(origin)
+    if not origin_key:
+        return "Origin 校验失败：Origin 格式无效"
+    server_port = handler.server.server_address[1] if getattr(handler, "server", None) else None
+    policy = resolve_admin_origins(http_mod, server_port=server_port, environ=environ)
+    if origin_key in policy["keys"]:
+        return None
+    host_hdr = (headers.get("Host") or "").strip() if headers is not None else ""
+    if host_hdr:
+        if is_secure_request(handler, http_mod, environ=environ) and origin_key[0] != "https":
+            return "Origin 校验失败：HTTPS 环境拒绝非 HTTPS Origin"
+        host_key, _ = normalize_origin("%s://%s" % (origin_key[0], host_hdr))
+        if host_key and host_key == origin_key:
+            return None
+    return "Origin 校验失败：登录/登出仅允许同源请求"
 
 
 def check_write_origin(handler, http_mod, method, environ=None):

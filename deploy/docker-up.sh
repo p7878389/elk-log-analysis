@@ -94,6 +94,18 @@ gen_admin_token() {
   ADMIN_TOKEN=$token
 }
 
+# 首次启动且未配置管理员密码时，初始化 /data/admin_users.json 并生成一次性初始密码（首次登录强制改密）
+init_admin_user() {
+  admin_user=${ELK_ADMIN_USERNAME:-$(env_get ELK_ADMIN_USERNAME)}
+  [ -n "$admin_user" ] || admin_user=admin
+  out=$(docker compose run --rm --no-deps -T elk-mcp python /app/scripts/mcp_http.py admin-user set-password "$admin_user" --generate --must-change) \
+    || die "初始化管理控制台管理员账号失败"
+  pass=$(printf '%s\n' "$out" | sed -n 's/^  \([A-Za-z0-9]\{10,\}\)$/\1/p' | head -n 1)
+  [ -n "$pass" ] || die "无法解析初始管理员密码输出：$out"
+  ADMIN_INIT_USER=$admin_user
+  ADMIN_INIT_PASS=$pass
+}
+
 # 存储目录写成宿主机路径时预先创建：否则 Docker 会以 root 自动创建，elk-mcp（uid 10001）无法写入。
 # ELK_DATA_DIR / ELK_REPOS_DIR 由 elk-mcp 读写，需授权给 10001；ELK_GITNEXUS_TOOLS_DIR / ELK_CADDY_DIR
 # 由以 root 运行的 gitnexus-install / caddy 写入，只需存在。config/ 下实际使用的 json 文件同样授权给 10001。
@@ -163,6 +175,18 @@ cmd_up() {
     registered=$(docker compose run --rm --no-deps -T elk-mcp python -c 'import os; print(int(os.path.isfile(os.environ["ELK_HTTP_TOKENS_FILE"])))')
     [ "$registered" = 1 ] || gen_admin_token
   fi
+  ADMIN_INIT_USER=""
+  ADMIN_INIT_PASS=""
+  case "${ELK_HTTP_ADMIN_UI:-$(env_get ELK_HTTP_ADMIN_UI)}" in
+    0|false|False|FALSE|no|NO) ;;
+    *)
+      if [ -z "${ELK_ADMIN_PASSWORD:-$(env_get ELK_ADMIN_PASSWORD)}" ] \
+         && [ -z "${ELK_ADMIN_PASSWORD_HASH:-$(env_get ELK_ADMIN_PASSWORD_HASH)}" ]; then
+        has_admin=$(docker compose run --rm --no-deps -T elk-mcp python -c 'import sys; sys.path.insert(0, "/app/scripts"); import admin_users; print(int(admin_users.has_configured_users()))')
+        [ "$has_admin" = 1 ] || init_admin_user
+      fi
+      ;;
+  esac
   docker compose up -d
   if [ -n "$before" ] && [ "$before" = "$(docker compose ps -q elk-mcp)" ]; then
     new=$(docker exec "$before" readlink -f /opt/gitnexus/current)
@@ -180,6 +204,14 @@ cmd_up() {
   echo "管理控制台 $origin/admin/  MCP $origin/mcp（镜像 $(image_ref)）"
   [ -n "$domain${ELK_HTTP_ADMIN_ORIGIN:-$(env_get ELK_HTTP_ADMIN_ORIGIN)}" ] || echo "管理写操作需设置 ELK_HTTP_ADMIN_ORIGIN 为浏览器实际来源"
   case ",${COMPOSE_PROFILES:-$(env_get COMPOSE_PROFILES)}," in *,tls,*) [ -n "${ELK_HTTP_TRUSTED_PROXIES:-$(env_get ELK_HTTP_TRUSTED_PROXIES)}" ] || echo "请配置可信反代地址以按客户端限流";; esac
+  if [ -n "$ADMIN_INIT_PASS" ]; then
+    echo "已初始化管理控制台管理员账号（首次登录需修改密码，仅显示这一次，请妥善保存）："
+    echo
+    echo "  用户名: $ADMIN_INIT_USER"
+    echo "  初始密码: $ADMIN_INIT_PASS"
+    echo
+    echo "重置密码：docker compose exec elk-mcp python /app/scripts/mcp_http.py admin-user reset-password $ADMIN_INIT_USER"
+  fi
   if [ -n "$ADMIN_TOKEN" ]; then
     echo "已生成管理员 token（prod、admin 权限，只显示这一次，请妥善保存）："
     echo

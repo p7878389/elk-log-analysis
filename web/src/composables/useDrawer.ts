@@ -81,6 +81,10 @@ export function useDrawer() {
     open('prepare', opts);
   }
 
+  function openChangePasswordDrawer(): void {
+    open('change-password', {});
+  }
+
   return {
     stack: readonly(stack),
     isOpen,
@@ -99,5 +103,6 @@ export function useDrawer() {
     openTokenRevealDrawer,
     openCloneDrawer,
     openPrepareDrawer,
+    openChangePasswordDrawer,
   };
 }
