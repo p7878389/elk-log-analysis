@@ -1,3 +1,5 @@
+import codexInstaller from './installCodex.py?raw';
+
 /**
  * 6-Client One-Click MCP Installer Generators.
  * Supports Claude Code, Codex, Gemini CLI, Antigravity, CC Switch, and Cursor
@@ -197,18 +199,15 @@ export function generateClientPayload(opts: McpInstallOptions): McpClientInstall
         return `[mcp_servers.${ep.name}]\nurl = ${JSON.stringify(ep.url)}\nhttp_headers = { Authorization = ${JSON.stringify(`Bearer ${opts.token}`)} }`;
       })
       .join('\n\n');
-    const b64Toml = toBase64Utf8(`\n${tomlBlocks}\n`);
-    const py =
-      `import base64,os;p=os.path.expanduser("~/.codex/config.toml");` +
-      `os.makedirs(os.path.dirname(p),exist_ok=True);` +
-      `open(p,"a",encoding="utf-8").write(base64.b64decode("${b64Toml}").decode());` +
-      `print("OK ->",p)`;
-    const cmd = opts.os === 'ps' ? `python -c '${py}'` : `python3 -c '${py}'`;
+    const script = toBase64Utf8(codexInstaller);
+    const payload = toBase64Utf8(JSON.stringify({ names: endpoints.map(ep => ep.name), toml: tomlBlocks }));
+    const python = opts.os === 'ps' ? 'python' : 'python3';
+    const cmd = `${python} -c 'import base64,sys;exec(base64.b64decode(sys.argv.pop(1)))' ${script} ${payload}`;
     return {
       client: 'codex',
       clientLabel: 'Codex',
       primaryTitle: '一键写入 ~/.codex/config.toml 命令（Codex）',
-      primaryBadge: '自动追加',
+      primaryBadge: '自动更新',
       primaryCode: cmd,
       secondaryTitle: '或手动粘贴到 ~/.codex/config.toml',
       configPath:

@@ -706,9 +706,8 @@ def _cli_admin_user(argv):
             rec = admin_users.set_user_password(
                 args.username,
                 password=password,
-                prod=not args.no_prod,
-                code=not args.no_code,
-                disabled=False,
+                prod=False if args.no_prod else None,
+                code=False if args.no_code else None,
                 must_change_password=bool(args.must_change),
                 http_mod=mod,
             )

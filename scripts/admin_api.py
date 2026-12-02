@@ -261,6 +261,7 @@ def _handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None)
             return _send_json(handler, 401, {"error": err_msg or "用户名或密码错误"})
         plain_sid, sid_sha, ttl = admin_users.create_session(
             user["username"],
+            session_version=user["session_version"],
             ip=ip,
             user_agent=handler.headers.get("User-Agent", ""),
         )

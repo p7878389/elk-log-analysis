@@ -114,6 +114,26 @@ class AdminUsersUnitTests(unittest.TestCase):
         self.assertEqual(reason2, "ok")
         self.assertEqual(user2["name"], "admin")
 
+    def test_reset_preserves_access_and_disabled_state(self):
+        admin_users.set_user_password("limited", password="InitialPass123", prod=False,
+                                      code=False, disabled=True, environ=self.env)
+        with patch.dict(os.environ, self.env):
+            http._cli_admin_user(["reset-password", "limited", "--password", "ChangedPass456"])
+        user = admin_users.get_user("limited", environ=self.env)
+        self.assertEqual((user["prod"], user["code"], user["disabled"]), (False, False, True))
+
+    def test_reset_invalidates_sessions_when_cleanup_fails(self):
+        admin_users.set_user_password("admin", password="InitialPass123", environ=self.env)
+        sid, _, _ = admin_users.create_session("admin", environ=self.env)
+        self.assertIsNotNone(admin_users.verify_session(sid, environ=self.env)[0])
+        with patch.object(admin_users, "revoke_all_sessions", side_effect=sqlite3.OperationalError("locked")):
+            admin_users.set_user_password("admin", password="ChangedPass456", environ=self.env)
+        self.assertIsNone(admin_users.verify_session(sid, environ=self.env)[0])
+        user, reason, _ = admin_users.authenticate_password("admin", "ChangedPass456", environ=self.env)
+        self.assertEqual(reason, "ok")
+        fresh, _, _ = admin_users.create_session("admin", session_version=user["session_version"], environ=self.env)
+        self.assertIsNotNone(admin_users.verify_session(fresh, environ=self.env)[0])
+
     def test_session_store_sha256_only_wal_and_expiry(self):
         admin_users.set_user_password("admin", password="InitialPass123", environ=self.env)
         plain, digest, ttl = admin_users.create_session("admin", ip="127.0.0.1", user_agent="pytest", ttl=600, environ=self.env, now=1000.0)

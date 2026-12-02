@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -221,6 +222,7 @@ def _read_users_file(path):
         out.append({
             "username": username,
             "password_hash": pw_hash,
+            "session_version": item.get("session_version", ""),
             "prod": item.get("prod") is True,
             "code": item.get("code") is not False,
             "disabled": item.get("disabled") is True,
@@ -302,6 +304,7 @@ def _to_auth_user(record, auth_mode="session", session_sha256=None):
         "disabled": bool(record.get("disabled")),
         "must_change_password": bool(record.get("must_change_password")),
         "auth_mode": auth_mode,
+        "session_version": record.get("session_version", ""),
     }
     if session_sha256:
         user["session_sha256"] = session_sha256
@@ -362,8 +365,8 @@ def get_user(username, http_mod=None, environ=None):
     return None
 
 
-def set_user_password(username, password=None, password_hash=None, prod=True, code=True,
-                      disabled=False, must_change_password=False, http_mod=None, environ=None):
+def set_user_password(username, password=None, password_hash=None, prod=None, code=None,
+                      disabled=None, must_change_password=False, http_mod=None, environ=None):
     """创建或更新管理员密码，并吊销该账号既有会话。"""
     env = os.environ if environ is None else environ
     err = validate_username(username)
@@ -385,9 +388,10 @@ def set_user_password(username, password=None, password_hash=None, prod=True, co
         existing = next((r for r in rows if r["username"] == uname), None)
         if existing is not None:
             existing["password_hash"] = final_hash
-            existing["prod"] = bool(prod)
-            existing["code"] = bool(code)
-            existing["disabled"] = bool(disabled)
+            existing["session_version"] = secrets.token_hex(16)
+            for key, value in (("prod", prod), ("code", code), ("disabled", disabled)):
+                if value is not None:
+                    existing[key] = bool(value)
             existing["must_change_password"] = bool(must_change_password)
             existing["updated_at"] = now_iso
             result = dict(existing)
@@ -395,8 +399,8 @@ def set_user_password(username, password=None, password_hash=None, prod=True, co
             record = {
                 "username": uname,
                 "password_hash": final_hash,
-                "prod": bool(prod),
-                "code": bool(code),
+                "prod": True if prod is None else bool(prod),
+                "code": True if code is None else bool(code),
                 "disabled": bool(disabled),
                 "must_change_password": bool(must_change_password),
                 "created_at": now_iso,
@@ -408,7 +412,7 @@ def set_user_password(username, password=None, password_hash=None, prod=True, co
     try:
         revoke_all_sessions(uname, environ=env)
     except (sqlite3.Error, OSError):
-        pass
+        logging.warning("旧会话已按版本失效，但 SQLite 会话记录清理失败")
     return result
 
 
@@ -529,11 +533,16 @@ def cleanup_expired_sessions(now=None, environ=None):
         return cur.rowcount
 
 
-def create_session(username, ip="", user_agent="", ttl=None, environ=None, now=None):
+def create_session(username, ip="", user_agent="", ttl=None, environ=None, now=None, session_version=None):
     """创建 256-bit 随机 Session，仅在 SQLite 中保存其 SHA-256 摘要。返回 (plain_token, token_sha256, ttl_sec)。"""
     ttl_sec = get_session_ttl(environ) if ttl is None else max(MIN_SESSION_TTL, int(ttl))
     ts = time.time() if now is None else float(now)
+    if session_version is None:
+        record = get_user(username, environ=environ) or {}
+        session_version = record.get("session_version", "")
     plain = secrets.token_urlsafe(32)
+    if session_version:
+        plain = session_version + "." + plain
     digest = _token_sha256(plain)
     ua = (user_agent or "")[:256]
     conn, path = _open_sessions_db(environ)
@@ -572,7 +581,9 @@ def verify_session(plain_token, http_mod=None, environ=None, now=None):
             return None, None
         username = row["username"]
         record = get_user(username, http_mod=http_mod, environ=environ)
-        if not record or record["disabled"]:
+        # 旧版会话没有版本前缀，直到账号首次重置密码仍然有效。
+        version, _, _ = plain_token.rpartition(".")
+        if not record or record["disabled"] or version != record.get("session_version", ""):
             return None, None
         if ts - float(row["last_seen"]) >= LAST_SEEN_UPDATE_INTERVAL:
             conn.execute("UPDATE admin_sessions SET last_seen = ? WHERE token_sha256 = ?", (ts, digest))
