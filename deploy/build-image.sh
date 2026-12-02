@@ -34,6 +34,15 @@ command -v docker >/dev/null 2>&1 || die "未找到 docker"
 docker buildx version >/dev/null 2>&1 || die "需要 docker buildx（Docker 23+ 自带）"
 docker info >/dev/null 2>&1 || die "Docker 未运行"
 
+# 在临时目录按锁文件重建，验证完整目录（含新文件和遗留文件），保留工作区原样。
+command -v npm >/dev/null 2>&1 || die "构建校验需要 npm"
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+mkdir -p "$STAGE/web"
+cp -R web/src web/public web/index.html web/package*.json web/tsconfig.json web/vite.config.ts "$STAGE/web/"
+(cd "$STAGE/web" && npm ci --no-audit --no-fund && npm run build)
+diff -qr scripts/ui "$STAGE/scripts/ui" || die "前端产物与源码不一致，请在 web 中执行 npm ci 和 npm run build 后重新打包"
+
 # 版本号取自源码提交：镜像可追溯到具体代码，回滚时按标签切换
 REV=$(git rev-parse --short HEAD 2>/dev/null) || REV=nogit
 if [ "$REV" != nogit ] && [ -n "$(git status --porcelain -- Dockerfile .dockerignore scripts deploy web)" ]; then
@@ -63,11 +72,9 @@ if [ "$MODE" = save ]; then
 fi
 
 # 部署包只含模板与脚本，不含 .env、envs.json、tokens.json：在服务器上覆盖解压不会冲掉已有配置
-STAGE=$(mktemp -d)
-trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/elk-mcp"
 mkdir -p "$PKG/config"
-cp deploy/docker-compose.yml deploy/Caddyfile deploy/docker-up.sh deploy/docker-up.ps1 deploy/check-storage.sh deploy/storage_check.py deploy/host-reuse.sh deploy/host_indexes.py \
+cp deploy/check-admin-ui.py deploy/docker-compose.yml deploy/Caddyfile deploy/docker-up.sh deploy/docker-up.ps1 deploy/check-storage.sh deploy/storage_check.py deploy/host-reuse.sh deploy/host_indexes.py \
    deploy/install-tools.sh deploy/activate-tools.py deploy/docker-migrate.sh deploy/docker-migrate.py "$PKG/"
 cp deploy/config/envs.example.json deploy/config/tokens.example.json "$PKG/config/"
 # 模板里预填本次镜像：首次部署复制 .env 后直接可用

@@ -61,6 +61,8 @@ deploy/build-image.sh --save                      # 导出镜像包，适合服�
 deploy/build-image.sh --image registry.example.com/ops/elk-mcp --push   # 推送到镜像仓库
 ```
 
+- 构建机需要 Node.js 和 npm。打包脚本会按锁文件在临时目录重建前端并逐文件校验。
+- 启用管理台后，在可访问部署地址的客户端执行 `python3 check-admin-ui.py http://127.0.0.1:8765` 验收入口、脚本与样式；使用反代时传入浏览器实际访问的 HTTPS 地址。脚本随部署包提供。
 - 镜像只含 Python 服务、前端静态文件与 git；源码定位所需的 node + gitnexus 在服务器上由 compose 安装，见下方「gitnexus」。
 - 默认为 `linux/amd64` 构建（Apple Silicon 开发机也能给 x86 服务器出镜像）；ARM 服务器加 `--platform linux/arm64`。
 - 标签默认是 `<提交短哈希>`（有未提交改动时加 `-dirty`），同时打 `latest` 标签；镜像带 OCI 标签 `org.opencontainers.image.revision`，可追溯到源码提交。
