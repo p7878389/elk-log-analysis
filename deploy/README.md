@@ -7,9 +7,10 @@
  (Win/Mac/Linux)                                          └─ 可选：/repos 源码 + GitNexus（code_*）
 ```
 
-- 服务端**只用 Python 标准库**，因此可以用 Docker 部署（任何能跑 Docker 的系统），也可以直接用 Python 3.8+ 在 Linux、macOS、Windows 上运行。
+- Docker 镜像包含成员凭据加密依赖。原生部署请在运行服务的 Python 环境中执行 `python -m pip install -r scripts/requirements.txt`。
 - 与本地 stdio 版（`scripts/mcp_server.py`）共用同一套工具实现，行为一致。
-- 鉴权：每个成员一个 token，服务端只保存 sha256。可以按成员开关生产权限（`prod`）和修复权限（`admin`），文件配置支持热加载；环境变量变更需重建容器。
+- 鉴权：每个成员一个 token，服务端使用 SHA-256 鉴权。管理台新增或轮换并写入成员文件时，同时保存 Fernet 密文。旧摘要继续有效；持有原文的管理员可以在成员详情中校验并补录。可以按成员开关生产权限（`prod`）和修复权限（`admin`），文件配置支持热加载；环境变量变更需重建容器。
+- 成员密钥默认位于成员文件旁的 `tokens.json.key`，可用 `ELK_MEMBER_TOKEN_KEY_FILE` 指定路径。首次写入时生成，请限制服务账号访问并独立备份密钥。恢复时使用与成员文件配套的密钥；丢失密钥不影响现有客户端鉴权，但已保存的密文无法解密。只生成手工配置片段时，请在应用片段后补录原文。
 
 ## 控制台访问与管理员登录
 

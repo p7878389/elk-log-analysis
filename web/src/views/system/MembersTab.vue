@@ -84,6 +84,7 @@ async function fetchMembers(): Promise<void> {
 function handleInspectToken(m: TokenMember): void {
   openMemberTokenDrawer({
     member: m,
+    onSaved: () => { void fetchMembers(); },
     onEdit: handleEdit,
     onRotate: (member, snippetOnly) => {
       void handleRotate(member, snippetOnly);
@@ -193,7 +194,7 @@ onMounted(() => {
   <div class="stack">
     <NoticeBanner v-if="tokensStorage.writable">
       <span>
-        存储模式：<strong class="mono">{{ tokensStorage.path || '/data/tokens.json' }}</strong>（原子写入 · 热生效，仅存 SHA-256），并与 <span class="mono">ELK_HTTP_TOKENS</span> 环境变量只读合并
+        存储模式：<strong class="mono">{{ tokensStorage.path || '/data/tokens.json' }}</strong>（原子写入 · 热生效，SHA-256 鉴权，凭据加密保存），并与 <span class="mono">ELK_HTTP_TOKENS</span> 环境变量只读合并
       </span>
       <template #actions>
         <span class="subtle text-xs">系统自动保护最后一名有效管理员</span>

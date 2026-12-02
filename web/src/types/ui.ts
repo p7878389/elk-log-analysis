@@ -92,6 +92,7 @@ export interface DrawerPayloadMap {
     onSaved?: () => void;
   };
   'member-token': {
+    onSaved?: () => void;
     member: TokenMember;
     onEdit?: (member: TokenMember) => void;
     onRotate?: (member: TokenMember, snippetOnly: boolean) => void;

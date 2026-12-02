@@ -85,6 +85,11 @@ def dispatch(http, user, bearer, method, path, body):
             return 200, admin_members.listing(http)
         if path == "/tokens" and method == "POST":
             return 200, admin_members.edit(http, actor, bearer, method, data.get("name"), data, current_user=user)
+        if path.startswith("/tokens/") and method == "POST":
+            target, _, operation = path[8:].rpartition("/")
+            if operation in ("reveal", "backfill") and target:
+                return 200, admin_members.edit(http, actor, bearer, operation.upper(),
+                                               urllib.parse.unquote(target), data, current_user=user)
         if path.startswith("/tokens/") and method in ("PATCH","DELETE"):
             return 200, admin_members.edit(http, actor, bearer, method, urllib.parse.unquote(path[8:]), data, current_user=user)
         if path == "/tasks" and method == "GET":

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import LineTabs from '@/components/ui/LineTabs.vue';
 import { useAuth } from '@/composables/useAuth';
@@ -14,7 +14,18 @@ import TokenRevealDrawer from './TokenRevealDrawer.vue';
 
 const { systemTab, setSystemTab, tokenReveal, closeTokenReveal, shellMeta } = useNav();
 const { writeEnabled, writeHint } = useAuth();
-const { openMemberFormDrawer } = useDrawer();
+const { openMemberFormDrawer, current, close } = useDrawer();
+
+function clearMemberCredentials(): void {
+  closeTokenReveal();
+  if (current.value?.type === 'member-token') close();
+}
+
+onMounted(() => window.addEventListener('pagehide', clearMemberCredentials));
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', clearMemberCredentials);
+  clearMemberCredentials();
+});
 
 const memberCount = ref<number | null>(null);
 const envCount = ref<number | null>(null);

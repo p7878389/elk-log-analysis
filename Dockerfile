@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # 从源码构建 elk-mcp 镜像，构建上下文为仓库根目录（.dockerignore 只放行 scripts/）。推荐用 deploy/build-image.sh，
 # 它会打版本标签、推送或导出镜像包，并生成服务器用的部署包；也可以直接：docker build -t elk-mcp .
-# 镜像只含 Python 服务（标准库）与 git，不含 node / gitnexus：部署时由 docker-compose.yml 中的 gitnexus-install
+# 镜像只含 Python 服务与 git，不含 node / gitnexus：部署时由 docker-compose.yml 中的 gitnexus-install
 # 用官方 node 镜像装进数据卷并挂载给本容器，gitnexus 的路径与开关也在 compose 中设置（ELK_CODE_GITNEXUS 等）。
 # 单独运行镜像时日志查询照常可用，code_* 与 /gitnexus/mcp 不可用。
 # 依赖层在前、源码层在后：只改 scripts/ 时复用已缓存的 apt 层。
@@ -15,6 +15,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 10001 elk \
  && mkdir -p /data /config /repos && chown elk:elk /data /repos
+COPY scripts/requirements.txt /tmp/elk-requirements.txt
+RUN python -m pip install --no-cache-dir -r /tmp/elk-requirements.txt
 ENV TZ=Asia/Shanghai \
     XDG_CACHE_HOME=/tmp/cache \
     XDG_CONFIG_HOME=/tmp/config \

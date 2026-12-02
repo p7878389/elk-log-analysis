@@ -148,7 +148,7 @@ function handleCopyHandoff(): void {
       </div>
       <div class="flex gap-2">
         <span v-if="payload.token" class="muted text-xs">
-          离开此页后将无法再查看明文 Token
+          离开后自动隐藏明文
         </span>
         <button
           v-if="payload.token"
@@ -188,7 +188,7 @@ function handleCopyHandoff(): void {
       <div class="stack">
         <section class="panel panel-pad stack">
           <div class="row">
-            <h2>1. 一次性明文凭据</h2>
+            <h2>1. 成员明文凭据</h2>
             <button
               id="copy-raw-token-btn"
               type="button"
@@ -200,7 +200,7 @@ function handleCopyHandoff(): void {
             </button>
           </div>
           <p class="muted text-xs">
-            明文 Token 仅展示这一次，请选择成员使用的 AI 客户端一键复制安装命令。
+            请选择成员使用的 AI 客户端一键复制安装命令。
           </p>
           <div class="token-bar">
             <div class="flex-nowrap min-w-0 flex-1">
@@ -456,7 +456,7 @@ function handleCopyHandoff(): void {
     <!-- One-Click MCP Installer (shown when plaintext token was issued) -->
     <template v-if="payload.token">
       <p class="muted text-xs">
-        明文 Token 仅展示这一次，请选择成员使用的 AI 客户端一键复制安装命令。
+        请选择成员使用的 AI 客户端一键复制安装命令。
       </p>
 
       <!-- Compact Token Bar -->
@@ -671,7 +671,7 @@ function handleCopyHandoff(): void {
 
     <template #footer>
       <span v-if="payload.token" class="muted text-xs mr-auto">
-        关闭后将无法再查看明文 Token
+        关闭后自动隐藏明文
       </span>
       <button
         v-if="payload.token"

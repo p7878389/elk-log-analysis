@@ -439,6 +439,7 @@ export interface TokenMember {
   source: TokenSource;
   fingerprint: string;
   sha256?: string;
+  recoverable?: boolean;
   version: string;
   calls: number;
   last_seen: string | null;

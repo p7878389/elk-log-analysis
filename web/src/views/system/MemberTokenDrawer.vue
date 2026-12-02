@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import MemberCredential from './MemberCredential.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CodeViewer from '@/components/ui/CodeViewer.vue';
 import KeyValueGrid from '@/components/ui/KeyValueGrid.vue';
-import NoticeBanner from '@/components/ui/NoticeBanner.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import SlideDrawer from '@/components/ui/SlideDrawer.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
@@ -138,11 +138,11 @@ function handleRotate(): void {
       </div>
     </div>
 
-    <NoticeBanner tone="info">
-      <span>
-        出于安全设计，服务端仅持久化存储 <strong>SHA-256 哈希</strong>，不保留历史明文 Token。下方可核对完整指纹并复制环境变量模式接入命令；如需获取新明文，可点击底部「轮换 Token」。
-      </span>
-    </NoticeBanner>
+    <MemberCredential
+      :key="member.source + ':' + member.name + ':' + member.version"
+      :member="member"
+      @saved="payload.onSaved?.()"
+    />
 
     <!-- Full SHA-256 Hash Bar -->
     <div class="stack-sm">
