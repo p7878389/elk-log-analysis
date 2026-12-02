@@ -84,16 +84,15 @@ def collect():
         except (OSError, ValueError, code.core.ElkError) as exc:
             errors.append("%s：%s" % (entry, exc))
     trees.sort(key=lambda r: r["size"], reverse=True)
-    scfg = repo_sync.load_sync_config()
     managed = {}
-    if scfg and scfg["dir"]:
-        try:
-            managed = {os.path.realpath(os.path.join(scfg["dir"], v["dir"])): v
-                       for v in (repo_sync._load_manifest(scfg).get("projects") or {}).values()
-                       if isinstance(v, dict) and v.get("dir")}
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            errors.append("同步清单：%s" % exc)
-    stale = set((repo_sync.read_status(scfg) or {}).get("stale", [])) if scfg and scfg["dir"] else set()
+    for source in repo_sync.configured_sources():
+        if not source["dir"]:
+            continue
+        stale = set((repo_sync.read_status(source) or {}).get("stale", []))
+        for entry in repo_sync._load_manifest(source).get("projects", {}).values():
+            if isinstance(entry, dict) and entry.get("dir"):
+                path = os.path.realpath(os.path.join(source["dir"], entry["dir"]))
+                managed[path] = dict(entry, stale=entry.get("path") in stale)
     disks = {}
     for root in [cache] + list(cfg["roots"]):
         if os.path.isdir(root):
@@ -107,7 +106,7 @@ def collect():
                 info = managed.get(os.path.realpath(path), {})
                 marker = os.path.join(path, ".git", "FETCH_HEAD")
                 repos.append(dict(name=name, size=code._du(path), gitlab_path=info.get("path"),
-                                  kind="stale" if info.get("path") in stale else "managed" if info else "local",
+                                  kind="stale" if info.get("stale") else "managed" if info else "local",
                                   fetched=os.path.getmtime(marker) if os.path.isfile(marker) else None))
         except (OSError, ValueError, code.core.ElkError) as exc:
             errors.append("仓库：%s" % exc)

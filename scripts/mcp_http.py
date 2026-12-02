@@ -767,16 +767,7 @@ def main():
         % (scheme, HOST, PORT, PATH, "关闭" if NO_AUTH else "Bearer token",
            ",".join(sorted(DISABLED)) or "无",
            "，管理控制台: /admin" if ADMIN_UI else ""))
-    scfg = mcp.repo_sync.load_sync_config()
-    if scfg:
-        bad = mcp.repo_sync.gitlab_auth.problem(scfg["auth"])
-        if bad:
-            log("GitLab 仓库同步未启用：%s" % bad)
-        else:
-            mcp.repo_sync.start_scheduler(scfg, log)
-            log("GitLab 仓库同步已启用：%s（%s）→ %s，%s%s" % (
-                scfg["url"], mcp.repo_sync.gitlab_auth.describe(scfg["auth"]), scfg["dir"], "每 %d 秒" % scfg["interval"] if scfg["interval"] else "仅手动触发",
-                "，同步后预建 %s 分支索引" % ",".join(scfg["index_envs"]) if scfg["index_envs"] else ""))
+    mcp.repo_sync.start_scheduler(None, log)
     ccfg = mcp.code.load_code_config()
     if ccfg["roots"] and ccfg["refresh_interval"] > 0:
         mcp.repo_sync.start_refresher(ccfg, log)

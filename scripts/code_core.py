@@ -72,6 +72,11 @@ def load_code_config(environ=None):
     sync_dir = os.path.expanduser(environ.get("ELK_REPO_SYNC_DIR") or "") or (roots[0] if roots else "")
     if sync_dir and sync_dir not in roots:
         roots.append(sync_dir)
+    if sync_dir:
+        source_root = os.path.join(sync_dir, ".gitlab-sources")
+        if os.path.isdir(source_root):
+            roots.extend(os.path.join(source_root, n) for n in sorted(os.listdir(source_root))
+                         if re.fullmatch(r"[0-9a-f]{32}-[0-9a-f]{12}", n))
     legacy = core._json(environ.get("ELK_CODE_BRANCHES"), "ELK_CODE_BRANCHES")
     branches = dict(DEFAULT_BRANCHES)
     branches.update(legacy)
@@ -126,10 +131,10 @@ def _memo(key, ttl, fn):
     return val
 
 
-def git(cwd, *args, timeout=60, check=True):
+def git(cwd, *args, timeout=60, check=True, auth=None):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
-    env.update(gitlab_auth.git_env(env))  # 配置了 GitLab 同步时注入凭据（仅发往 ELK_GITLAB_URL）
+    env.update(gitlab_auth.git_env(env, auth))  # 配置了 GitLab 同步时注入凭据（仅发往 ELK_GITLAB_URL）
     cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0",
            "-c", "maintenance.auto=false"] + list(args)
     try:

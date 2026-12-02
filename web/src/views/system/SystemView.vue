@@ -6,6 +6,7 @@ import { useAuth } from '@/composables/useAuth';
 import { useDrawer } from '@/composables/useDrawer';
 import { useNav } from '@/composables/useNav';
 import type { LineTabItem, SystemTab } from '@/types/ui';
+import GitLabSourcesTab from './GitLabSourcesTab.vue';
 import DoctorTab from './DoctorTab.vue';
 import EnvsTab from './EnvsTab.vue';
 import MembersTab from './MembersTab.vue';
@@ -36,6 +37,7 @@ const tabs = computed<LineTabItem<SystemTab>[]>(() => {
       label: 'ELK 环境状态',
       badge: envCount.value !== null ? envCount.value : undefined,
     },
+    { value: 'gitlab', label: 'GitLab 来源' },
     {
       value: 'doctor',
       label: '系统诊断 Doctor',
@@ -78,6 +80,7 @@ function handleAddMember(): void {
       v-else-if="activeTab === 'envs'"
       @update:count="envCount = $event"
     />
+    <GitLabSourcesTab v-else-if="activeTab === 'gitlab'" />
     <DoctorTab v-else />
   </div>
 </template>

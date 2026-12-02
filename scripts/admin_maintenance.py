@@ -14,6 +14,7 @@ import admin_tasks
 import diag
 import elk_core as core
 import repo_sync
+import gitlab_sources
 from admin_members import RequestError
 
 
@@ -32,10 +33,27 @@ def client_configs(url):
     }
 
 
-def sync_repositories():
-    config = repo_sync.load_sync_config()
-    if not config:
-        raise RequestError(409, "未配置仓库同步")
+def sync_repositories(source_id=None):
+    if source_id is not None:
+        return _sync_config(gitlab_sources.config(source_id))
+    configs = repo_sync.configured_sources()
+    if not configs:
+        raise RequestError(409, "请在系统设置中添加 GitLab 来源")
+    if len(configs) == 1:
+        return _sync_config(configs[0])
+    total = {"total": 0, "updated": 0, "failed": []}
+    for config in configs:
+        try:
+            result = _sync_config(config)
+            total["total"] += result["total"]
+            total["updated"] += result["updated"]
+            total["failed"].extend(result["failed"])
+        except (OSError, core.ElkError, RuntimeError) as exc:
+            total["failed"].append({"repo": config["url"], "error": str(exc)})
+    return total
+
+
+def _sync_config(config):
     # 定时任务使用同一把锁；若它已开始，等待并复用其落盘结果。
     try:
         result = repo_sync.run_sync(config)
@@ -83,12 +101,39 @@ def dispatch(http, user, bearer, method, path, body):
                 return 200, admin_gc.preview(actor,data)
             target, run = admin_gc.confirmed(actor,data)
             return 202, admin_tasks.submit("gc",target,actor,run)
+        if path in ("/gitlab/sources", "/gitlab/sources/test"):
+            if not user.get("code") or "code_repos" in http.DISABLED:
+                raise RequestError(403, "当前账号或服务未启用源码权限")
+            if path == "/gitlab/sources" and method == "GET":
+                legacy = repo_sync.load_sync_config()
+                return 200, {"items": gitlab_sources.listing(), "environment": legacy["url"] if legacy else ""}
+            if path == "/gitlab/sources" and method == "DELETE":
+                admin_audit.write_admin_audit(actor, "gitlab.source.remove", "GitLab", None, phase="accepted")
+                try:
+                    gitlab_sources.remove(data.get("id"))
+                except ValueError as exc:
+                    raise RequestError(404, str(exc)) from exc
+                return 200, {"ok": True}
+            if method == "POST":
+                try:
+                    if path.endswith("/test"):
+                        return 200, gitlab_sources.preview(data)
+                    admin_audit.write_admin_audit(actor, "gitlab.source.save", "GitLab", None, phase="accepted")
+                    return 200, gitlab_sources.save(data)
+                except (ValueError, core.ElkError) as exc:
+                    raise RequestError(400, str(exc)) from exc
         if path == "/repos/sync" and method == "POST":
             if not user.get("code"):
                 raise RequestError(403, "需要源码权限")
             if "code_repos" in http.DISABLED:
                 raise RequestError(403, "工具 code_repos 已在服务端禁用")
-            return 202, admin_tasks.submit("repo_sync",{},actor,sync_repositories)
+            source_id = data.get("source_id")
+            if source_id is None:
+                return 202, admin_tasks.submit("repo_sync",{},actor,sync_repositories)
+            if not isinstance(source_id, str) or not any(row["id"] == source_id for row in gitlab_sources.listing()):
+                raise RequestError(404, "来源不存在")
+            return 202, admin_tasks.submit("repo_sync", {"source_id": source_id}, actor,
+                                           lambda: sync_repositories(source_id))
         if path == "/doctor" and method == "POST":
             if "elk_doctor" in http.DISABLED:
                 raise RequestError(403, "工具 elk_doctor 已在服务端禁用")

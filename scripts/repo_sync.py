@@ -19,6 +19,7 @@
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -63,7 +64,7 @@ def load_sync_config(environ=None):
 
 
 def _state_dir(scfg):
-    return code._cache_dir(scfg["code"], "repo-sync")
+    return code._cache_dir(scfg["code"], "repo-sync", scfg.get("source", ""))
 
 
 def status_path(scfg):
@@ -264,6 +265,7 @@ def _git_err(r):
 def _sync_one(scfg, p, manifest):
     """返回 (动作, 错误)。动作：cloned / updated / adopted。"""
     path = os.path.join(scfg["dir"], p["dir"])
+    git_options = {"auth": scfg["auth"]} if scfg.get("source") else {}
     managed = str(p["id"]) in manifest["projects"]
     with code._Lock(scfg["code"], "repo-" + p["dir"]):
         if not os.path.exists(path):
@@ -272,7 +274,7 @@ def _sync_one(scfg, p, manifest):
             tmp = tempfile.mkdtemp(prefix=".%s.cloning-" % p["dir"], dir=scfg["dir"])
             # blob:none：只下载提交与目录树，文件内容在检出/查看时按需获取，几十个仓库也只占少量磁盘
             r = code.git(scfg["dir"], "-c", "core.longpaths=true", "clone", "--filter=blob:none", "--no-tags", p["url"], tmp,
-                         timeout=1800, check=False)
+                         timeout=1800, check=False, **git_options)
             if r.returncode != 0:
                 code.rmtree_force(tmp)
                 return None, _git_err(r)
@@ -283,7 +285,7 @@ def _sync_one(scfg, p, manifest):
         else:
             if managed and _origin(path) != p["url"]:
                 code.git(path, "remote", "set-url", "origin", p["url"], check=False)
-            r = code.git(path, "fetch", "--prune", "--no-tags", "origin", timeout=900, check=False)
+            r = code.git(path, "fetch", "--prune", "--no-tags", "origin", timeout=900, check=False, **git_options)
             if r.returncode != 0:
                 return None, _git_err(r)
             action = "updated" if managed else "adopted"
@@ -291,7 +293,7 @@ def _sync_one(scfg, p, manifest):
         if db and code._ref_exists(path, "refs/remotes/origin/" + db):
             code.git(path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + db, check=False)
             if managed:  # 只对本脚本 clone 的仓库强制对齐工作区；用户自己的仓库不动
-                code.git(path, "reset", "-q", "--hard", "origin/" + db, timeout=600, check=False)
+                code.git(path, "reset", "-q", "--hard", "origin/" + db, timeout=600, check=False, **git_options)
         # 刷新 code_core 的 fetch 节流时间戳，code_locate 不必马上再 fetch
         with open(os.path.join(code._cache_dir(scfg["code"], "fetch"), p["dir"] + ".stamp"), "w"):
             pass
@@ -530,7 +532,7 @@ def run_sync(scfg, index=True, progress=None):
         raise core.ElkError(bad)
     if not scfg["dir"]:
         raise core.ElkError("未配置同步目录：请设置 ELK_CODE_ROOT 或 ELK_REPO_SYNC_DIR")
-    if not _RUN_LOCK.acquire(blocking=False):
+    if not _RUN_LOCK.acquire(blocking=bool(scfg.get("source"))):
         raise core.ElkError("同步正在进行中")
     try:
         os.makedirs(scfg["dir"], exist_ok=True)
@@ -546,10 +548,19 @@ def _run_sync(scfg, index, say):
               "cloned": [], "updated": 0, "adopted": [], "failed": [], "stale": [],
               "indexed": [], "index_fresh": 0, "index_failed": [], "index_skipped": None}
     _write_status(scfg, report)
-    scfg["auth"] = gitlab_auth.load()  # 每次重新检测：本机凭据或 SSH 配置变化后下次同步即生效
+    if not scfg.get("source"):
+        scfg["auth"] = gitlab_auth.load()  # 每次重新检测：本机凭据或 SSH 配置变化后下次同步即生效
     try:
         report["user"] = check_login(scfg)
-        projects = choose_transport(scfg, list_projects(scfg))
+        projects = list_projects(scfg)
+        if scfg.get("source"):
+            for project in projects:
+                parts = project["path_with_namespace"].split("/")
+                if any(not re.fullmatch(r"[\w.-]+", part) or part in (".", "..") for part in parts):
+                    raise core.ElkError("GitLab 返回了无效的项目路径")
+                project["path"] = parts[-1]
+                project["http_url"] = scfg["url"] + "/" + "/".join(map(urllib.parse.quote, parts)) + ".git"
+        projects = choose_transport(scfg, projects)
         report["auth"] = gitlab_auth.describe(scfg["auth"])
         report["detect"] = scfg["auth"]["detect"]
     except core.ElkError as e:
@@ -634,22 +645,32 @@ def read_status(scfg):
 _SCHEDULED = False
 
 
+def configured_sources():
+    import gitlab_sources
+    legacy = load_sync_config()
+    return ([legacy] if legacy else []) + gitlab_sources.configs()
+
+
 def start_scheduler(scfg, log, first_delay=15):
     """后台线程：启动后稍等片刻同步一次，之后按间隔同步；request_sync() 可提前唤醒。interval=0 时只响应手动触发。"""
     global _SCHEDULED
     _SCHEDULED = True
 
     def loop():
-        _TRIGGER.wait(first_delay if scfg["interval"] > 0 else None)
+        interval = int(os.environ.get("ELK_REPO_SYNC_INTERVAL") or 21600)
+        _TRIGGER.wait(first_delay if interval > 0 else None)
         while True:
             _TRIGGER.clear()
             try:
-                st = run_sync(scfg)
-                log("仓库同步完成：共 %s 个项目，新增 %d，失败 %d；索引新建 %d，失败 %d" % (
-                    st["total"], len(st["cloned"]), len(st["failed"]), len(st["indexed"]), len(st["index_failed"])))
-            except Exception as e:  # noqa: BLE001 — 定时线程不能因任何异常退出；详情见状态文件与 sync.log
-                log("仓库同步失败：%s" % e)
-            _TRIGGER.wait(scfg["interval"] if scfg["interval"] > 0 else None)
+                for config in configured_sources():
+                    try:
+                        st = run_sync(config)
+                        log("仓库同步完成：%s，%s 个项目，失败 %s" % (config["url"], st["total"], len(st["failed"])))
+                    except Exception as exc:
+                        log("仓库同步失败：%s" % exc)
+            except Exception as exc:
+                log("无法读取同步来源：%s" % exc)
+            _TRIGGER.wait(interval if interval > 0 else None)
 
     threading.Thread(target=loop, name="repo-sync", daemon=True).start()
 
@@ -665,11 +686,12 @@ def request_sync(scfg):
     return True
 
 
-def _run_quietly(scfg):
-    try:
-        run_sync(scfg)
-    except Exception:  # noqa: BLE001 — 错误已写入状态文件与 sync.log
-        pass
+def _run_quietly(configs):
+    for config in configs if isinstance(configs, list) else [configs]:
+        try:
+            run_sync(config)
+        except Exception:  # 错误已写入来源状态，继续处理下一来源
+            pass
 
 
 # ---------------------------------------------------------------- 展示

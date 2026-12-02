@@ -12,7 +12,7 @@ export type WorkbenchMode = 'search' | 'trace' | 'locate' | 'adv';
 export type WorkbenchAdvTab = 'agg' | 'indices' | 'dsl' | 'services';
 export type StorageTab = 'worktrees' | 'repos';
 export type AuditTab = 'calls' | 'changes' | 'oplogs';
-export type SystemTab = 'members' | 'envs' | 'doctor';
+export type SystemTab = 'members' | 'envs' | 'doctor' | 'gitlab';
 
 export type StatusTone = 'default' | 'success' | 'warning' | 'error' | 'info' | 'muted';
 

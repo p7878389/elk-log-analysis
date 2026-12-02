@@ -145,8 +145,8 @@ def _lightweight_server_info(http_mod, server_port=None):
         code_mtime_str = None
     origin_policy = resolve_admin_origins(http_mod, server_port=server_port)
     gn_state = dict(getattr(http_mod, "GN_STATE", {}))
-    scfg = repo_sync.load_sync_config()
-    sync_status = repo_sync.read_status(scfg) if scfg else None
+    sources = repo_sync.configured_sources()
+    statuses = [repo_sync.read_status(source) or {} for source in sources]
     ccfg = code.load_code_config()
     return {
         "server": {
@@ -178,13 +178,13 @@ def _lightweight_server_info(http_mod, server_port=None):
         },
         "schedulers": {
             "repo_sync": {
-                "enabled": scfg is not None,
-                "interval_sec": scfg["interval"] if scfg else 0,
-                "running": bool(sync_status and sync_status.get("running")),
-                "last_finished": sync_status.get("finished") if sync_status else None,
-                "next_run": sync_status.get("next_run") if sync_status else None,
-                "last_error": sync_status.get("error") if sync_status else None,
-                "total_projects": sync_status.get("total") if sync_status else None,
+                "enabled": bool(sources),
+                "interval_sec": sources[0]["interval"] if sources else 0,
+                "running": any(status.get("running") for status in statuses),
+                "last_finished": max((s["finished"] for s in statuses if s.get("finished")), default=None),
+                "next_run": min((s["next_run"] for s in statuses if s.get("next_run")), default=None),
+                "last_error": next((s["error"] for s in statuses if s.get("error")), None),
+                "total_projects": sum(s.get("total", 0) for s in statuses) if any(statuses) else None,
             },
             "worktree_refresh": {
                 "enabled": bool(ccfg["roots"] and ccfg["refresh_interval"] > 0),

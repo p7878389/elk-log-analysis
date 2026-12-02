@@ -195,7 +195,9 @@ def api(cfg, path, params=None):
     qs = "?" + urllib.parse.urlencode(params) if params else ""
     for attempt in (1, 2):
         req = urllib.request.Request(cfg["url"] + "/api/v4" + path + qs,
-                                     headers=dict(api_headers(cfg), Accept="application/json"))
+                                     headers={"Accept": "application/json"})
+        for name, value in api_headers(cfg).items():
+            req.add_unredirected_header(name, value)
         try:
             with urllib.request.urlopen(req, timeout=30, context=_ssl(cfg)) as r:
                 return json.loads(r.read().decode("utf-8")), (r.headers.get("X-Next-Page") or None)

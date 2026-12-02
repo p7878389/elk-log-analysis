@@ -267,14 +267,14 @@ def handle_tool(name, a):
         return diag.run_doctor(a.get("fix") is True, a.get("connectivity") is not False,
                                a.get("confirm_production") is True, code.int_arg(a, "days", 7))
     if name == "code_repos":
-        scfg = repo_sync.load_sync_config()
+        sources = repo_sync.configured_sources()
         note = ""
         if a.get("sync") is True:
-            if scfg is None:
-                raise core.ElkError("未配置 GitLab 仓库同步（ELK_GITLAB_URL / ELK_GITLAB_TOKEN）")
-            note = ("已触发后台同步，稍后再调用 code_repos 查看结果\n\n" if repo_sync.request_sync(scfg)
-                    else "同步已在进行中，稍后再调用 code_repos 查看结果\n\n")
-        return note + repo_sync.describe(scfg, a.get("grep"))
+            if not sources:
+                raise core.ElkError("请先在管理台配置 GitLab 来源")
+            note = ("已触发后台同步，稍后查看结果\n\n" if repo_sync.request_sync(sources)
+                    else "同步已在进行中，稍后查看结果\n\n")
+        return note + "\n\n".join(repo_sync.describe(cfg, a.get("grep")) for cfg in sources or [None])
     if name.startswith("code_"):
         return handle_code_tool(name, a)
     env = resolve_env(a)

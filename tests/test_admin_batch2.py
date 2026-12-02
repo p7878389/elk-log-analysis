@@ -346,6 +346,25 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(result["deleted"],[])
         self.assertTrue(all((root/n).exists() for n in names))
 
+    def test_gitlab_sources_http(self):
+        draft = {"name":"sample", "url":"https://gitlab.example", "groups":"team", "token":"private-123"}
+        status, saved = self.call("POST", "gitlab/sources", draft)
+        self.assertEqual(status, 200, saved)
+        self.assertNotIn("token", saved)
+        status, listing = self.call("GET", "gitlab/sources")
+        self.assertEqual(listing["items"][0]["id"], saved["id"])
+        self.assertNotIn(draft["token"], str(listing))
+        with patch("repo_sync.check_login"), patch("repo_sync.list_projects", return_value=[{"path_with_namespace":"team/app"}]):
+            status, preview = self.call("POST", "gitlab/sources/test", dict(saved, token=""))
+            self.assertEqual((status, preview), (200, {"total":1, "projects":["team/app"]}))
+        with patch("repo_sync.run_sync", return_value={"total":1,"updated":1}) as run:
+            status, task = self.call("POST","repos/sync",{"source_id":saved["id"]})
+            self.assertEqual(status, 202)
+            self.assertEqual(self.wait_task(task["id"])["result"]["updated"], 1)
+            self.assertEqual(run.call_args.args[0]["auth"]["token"], draft["token"])
+        self.assertEqual(self.call("DELETE", "gitlab/sources", {"id":saved["id"]})[0], 200)
+        self.assertEqual(self.call("GET", "gitlab/sources")[1]["items"], [])
+
     def test_sync_and_doctor_options(self):
         with patch.object(batch1.http.mcp.repo_sync,"load_sync_config",return_value={"enabled":True}), \
              patch.object(batch1.http.mcp.repo_sync,"run_sync",return_value={"total":2,"updated":2,"started":"today"}) as run:
