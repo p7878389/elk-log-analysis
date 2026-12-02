@@ -438,9 +438,19 @@ export interface TokenMember {
   disabled: boolean;
   source: TokenSource;
   fingerprint: string;
+  sha256?: string;
   version: string;
   calls: number;
   last_seen: string | null;
+}
+
+export interface GitLabSourceItem {
+  id: string;
+  name: string;
+  url: string;
+  groups: string;
+  state: string;
+  finished: string | null;
 }
 
 export interface TokensListResponse {

@@ -6,12 +6,13 @@ import { useAuth } from '@/composables/useAuth';
 import { useDrawer } from '@/composables/useDrawer';
 import { useNav } from '@/composables/useNav';
 import type { LineTabItem, SystemTab } from '@/types/ui';
-import GitLabSourcesTab from './GitLabSourcesTab.vue';
 import DoctorTab from './DoctorTab.vue';
 import EnvsTab from './EnvsTab.vue';
+import GitLabSourcesTab from './GitLabSourcesTab.vue';
 import MembersTab from './MembersTab.vue';
+import TokenRevealDrawer from './TokenRevealDrawer.vue';
 
-const { systemTab, setSystemTab, shellMeta } = useNav();
+const { systemTab, setSystemTab, tokenReveal, closeTokenReveal, shellMeta } = useNav();
 const { writeEnabled, writeHint } = useAuth();
 const { openMemberFormDrawer } = useDrawer();
 
@@ -55,7 +56,14 @@ function handleAddMember(): void {
 </script>
 
 <template>
-  <div class="stack">
+  <TokenRevealDrawer
+    v-if="tokenReveal"
+    full-page
+    :payload="tokenReveal"
+    @close="closeTokenReveal"
+  />
+
+  <div v-else class="stack">
     <div class="row">
       <LineTabs v-model="activeTab" :tabs="tabs" bare />
       <button

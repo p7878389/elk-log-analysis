@@ -2,7 +2,7 @@
  * Shared UI state, navigation, drawer registry, modal, and primitive component contracts.
  */
 
-import type { CallItem, TokenMember, TokenSnippet } from './api';
+import type { CallItem, GitLabSourceItem, TokenMember, TokenSnippet } from './api';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -29,7 +29,9 @@ export type IconName =
   | 'refresh'
   | 'trash'
   | 'plus'
-  | 'copy';
+  | 'copy'
+  | 'key'
+  | 'sidebar';
 
 export interface SegmentedOption<T extends string = string> {
   value: T;
@@ -88,6 +90,15 @@ export interface DrawerPayloadMap {
   'member-form': {
     member?: TokenMember | null;
     onSaved?: () => void;
+  };
+  'member-token': {
+    member: TokenMember;
+    onEdit?: (member: TokenMember) => void;
+    onRotate?: (member: TokenMember, snippetOnly: boolean) => void;
+  };
+  'gitlab-source': {
+    source?: GitLabSourceItem | null;
+    onSaved?: (msg: string) => void;
   };
   'token-reveal': {
     name: string;

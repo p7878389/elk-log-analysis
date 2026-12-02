@@ -232,6 +232,9 @@ class MaintenanceTests(unittest.TestCase):
         members = self.call("GET", "tokens")[1]["items"]
         self.assertEqual({m["name"] for m in members}, {"martin", "bob", "off", "b"})
         self.assertTrue(next(m for m in members if m["name"] == "off")["disabled"])
+        member_b = next(m for m in members if m["name"] == "b")
+        self.assertEqual(len(member_b["sha256"]), 64)
+        self.assertTrue(member_b["sha256"].startswith(member_b["fingerprint"]))
         audit = self.call("GET", "logs/audit")[1]["items"]
         self.assertTrue(any(not r["ok"] for r in audit))
         self.assertNotIn(plain, json.dumps(audit))

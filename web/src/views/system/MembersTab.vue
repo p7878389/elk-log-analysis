@@ -14,6 +14,7 @@ import { useAuth } from '@/composables/useAuth';
 import { useConfirm } from '@/composables/useConfirm';
 import { useDrawer } from '@/composables/useDrawer';
 import { useFormat } from '@/composables/useFormat';
+import { useNav } from '@/composables/useNav';
 import { useToast } from '@/composables/useToast';
 import type { LogCoverage, TokenMember } from '@/types/api';
 
@@ -32,7 +33,8 @@ const emit = defineEmits<{
 
 const { user, authMode, writeEnabled, tokensStorage } = useAuth();
 const { confirm } = useConfirm();
-const { openMemberFormDrawer, openTokenRevealDrawer } = useDrawer();
+const { openMemberFormDrawer, openMemberTokenDrawer } = useDrawer();
+const { openTokenReveal } = useNav();
 const { showToast } = useToast();
 const { formatDateTime, formatNumber, formatRelativeTime } = useFormat();
 
@@ -79,6 +81,16 @@ async function fetchMembers(): Promise<void> {
   }
 }
 
+function handleInspectToken(m: TokenMember): void {
+  openMemberTokenDrawer({
+    member: m,
+    onEdit: handleEdit,
+    onRotate: (member, snippetOnly) => {
+      void handleRotate(member, snippetOnly);
+    },
+  });
+}
+
 function handleEdit(m: TokenMember): void {
   openMemberFormDrawer(m, () => {
     void fetchMembers();
@@ -107,7 +119,7 @@ async function handleRotate(m: TokenMember, snippetOnly = false): Promise<void> 
       rotate: true,
       snippet_only: snippetOnly || undefined,
     });
-    openTokenRevealDrawer({
+    openTokenReveal({
       name: res.name,
       applied: res.applied,
       token: res.token ?? '',
@@ -242,7 +254,12 @@ onMounted(() => {
             <tr v-else-if="members.length === 0">
               <td colspan="7" class="empty-state">暂无已配置的成员 Token</td>
             </tr>
-            <tr v-for="m in members" :key="`${m.source}:${m.name}`">
+            <tr
+              v-for="m in members"
+              :key="`${m.source}:${m.name}`"
+              class="clickable"
+              @click="handleInspectToken(m)"
+            >
               <td class="mono whitespace-nowrap">
                 <strong>{{ m.name }}</strong>
                 <span v-if="isSelf(m)" class="subtle font-normal"> (我)</span>
@@ -252,7 +269,7 @@ onMounted(() => {
                   {{ sourceLabel(m.source) }}
                 </StatusBadge>
               </td>
-              <td class="mono subtle whitespace-nowrap">
+              <td class="mono subtle whitespace-nowrap" :title="m.sha256 || m.fingerprint">
                 {{ m.fingerprint ? `${m.fingerprint}…` : '—' }}
               </td>
               <td>
@@ -275,8 +292,16 @@ onMounted(() => {
               >
                 {{ formatNumber(m.calls) }} 次 · {{ m.last_seen ? formatRelativeTime(m.last_seen) : '暂无记录' }}
               </td>
-              <td class="text-right whitespace-nowrap">
+              <td class="text-right whitespace-nowrap" @click.stop>
                 <div v-if="m.source === 'file'" class="flex justify-end gap-2-5">
+                  <button
+                    type="button"
+                    class="btn-link"
+                    :disabled="busyName === m.name"
+                    @click="handleInspectToken(m)"
+                  >
+                    查看 Token
+                  </button>
                   <button
                     type="button"
                     class="btn-link"
@@ -309,8 +334,15 @@ onMounted(() => {
                     删除
                   </button>
                 </div>
-                <div v-else class="flex justify-end gap-2">
-                  <span class="subtle text-sm">环境变量托管</span>
+                <div v-else class="flex justify-end gap-2-5">
+                  <button
+                    type="button"
+                    class="btn-link"
+                    :disabled="busyName === m.name"
+                    @click="handleInspectToken(m)"
+                  >
+                    查看 Token
+                  </button>
                   <button
                     v-if="writeEnabled"
                     type="button"

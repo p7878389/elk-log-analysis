@@ -60,8 +60,17 @@ def listing(http):
     with http.TOKENS.lock:
         doc, other = sources(http)
         records = other + [(r, "file") for r in rows(doc)]
-        items = [dict(flags(r), name=r["name"], source=source, fingerprint=digest(r)[:8], version=member_version(r))
-                 for r, source in records]
+        items = [
+            dict(
+                flags(r),
+                name=r["name"],
+                source=source,
+                fingerprint=digest(r)[:8],
+                sha256=digest(r),
+                version=member_version(r),
+            )
+            for r, source in records
+        ]
     stats = admin_audit.query_call_logs(days=7, user_limit=None)
     by_name = {row["user"]: row for row in stats["by_user"]}
     for item in items:

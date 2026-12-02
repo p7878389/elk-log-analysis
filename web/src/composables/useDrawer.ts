@@ -1,5 +1,5 @@
 import { computed, readonly, ref } from 'vue';
-import type { CallItem, TokenMember } from '@/types/api';
+import type { CallItem, GitLabSourceItem, TokenMember } from '@/types/api';
 import type { DrawerEntry, DrawerPayloadMap, DrawerType } from '@/types/ui';
 
 const stack = ref<DrawerEntry[]>([]);
@@ -69,6 +69,17 @@ export function useDrawer() {
     open('member-form', { member: member ?? null, onSaved });
   }
 
+  function openMemberTokenDrawer(payload: DrawerPayloadMap['member-token']): void {
+    open('member-token', payload);
+  }
+
+  function openGitLabSourceDrawer(
+    source?: GitLabSourceItem | null,
+    onSaved?: (msg: string) => void,
+  ): void {
+    open('gitlab-source', { source: source ?? null, onSaved });
+  }
+
   function openTokenRevealDrawer(payload: DrawerPayloadMap['token-reveal']): void {
     replace('token-reveal', payload);
   }
@@ -100,6 +111,8 @@ export function useDrawer() {
     openGcDrawer,
     openCallDetailDrawer,
     openMemberFormDrawer,
+    openMemberTokenDrawer,
+    openGitLabSourceDrawer,
     openTokenRevealDrawer,
     openCloneDrawer,
     openPrepareDrawer,

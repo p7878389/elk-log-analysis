@@ -56,13 +56,13 @@ onMounted(() => {
     @close="emit('close')"
     @back="emit('back')"
   >
-    <div class="row">
-      <p class="muted text-sm flex-1">
+    <div class="flex-nowrap justify-between gap-3">
+      <p class="muted text-sm flex-1 min-w-0">
         同步、索引构建、GC 与诊断均在后台异步执行，切换页面不会打断任务进度。
       </p>
       <button
         type="button"
-        class="btn btn-sm"
+        class="btn btn-sm shrink-0"
         :disabled="loading"
         @click="fetchTasks(false)"
       >

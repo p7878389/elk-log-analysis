@@ -17,14 +17,24 @@ function onBackdropClick(e: MouseEvent): void {
     @click="onBackdropClick"
   >
     <div class="modal" role="alertdialog" aria-modal="true" :aria-label="options.title">
-      <div class="stack-sm">
+      <div class="modal-head">
         <h2 class="modal-title">{{ options.title }}</h2>
+        <button
+          type="button"
+          class="btn btn-sm btn-icon btn-ghost"
+          aria-label="关闭"
+          @click="resolveConfirm(false)"
+        >
+          ✕
+        </button>
+      </div>
+      <div class="modal-body">
         <p class="muted modal-desc">{{ options.desc }}</p>
+        <div v-if="options.note" class="notice notice-warn">
+          <span>{{ options.note }}</span>
+        </div>
       </div>
-      <div v-if="options.note" class="notice">
-        <span>{{ options.note }}</span>
-      </div>
-      <div class="flex justify-end">
+      <div class="modal-foot">
         <button
           type="button"
           class="btn"

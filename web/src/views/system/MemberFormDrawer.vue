@@ -4,7 +4,7 @@ import { ApiError, createToken, formatApiError, patchToken } from '@/api/client'
 import NoticeBanner from '@/components/ui/NoticeBanner.vue';
 import SlideDrawer from '@/components/ui/SlideDrawer.vue';
 import { useAuth } from '@/composables/useAuth';
-import { useDrawer } from '@/composables/useDrawer';
+import { useNav } from '@/composables/useNav';
 import { useToast } from '@/composables/useToast';
 import type { DrawerPayloadMap } from '@/types/ui';
 
@@ -19,7 +19,7 @@ const emit = defineEmits<{
 }>();
 
 const { user, writeEnabled, tokensStorage } = useAuth();
-const { replace } = useDrawer();
+const { openTokenReveal } = useNav();
 const { showToast } = useToast();
 
 const name = ref('');
@@ -111,7 +111,7 @@ async function handleSubmit(): Promise<void> {
         admin: admin.value,
       });
       props.payload.onSaved?.();
-      replace('token-reveal', {
+      openTokenReveal({
         name: res.name,
         applied: res.applied,
         token: res.token ?? '',
@@ -134,7 +134,7 @@ async function handleSubmit(): Promise<void> {
     });
     props.payload.onSaved?.();
     if (!res.applied && res.snippet) {
-      replace('token-reveal', {
+      openTokenReveal({
         name: res.name,
         applied: false,
         token: res.token ?? '',

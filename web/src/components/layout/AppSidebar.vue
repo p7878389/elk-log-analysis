@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import StatusDot from '@/components/ui/StatusDot.vue';
 import { useAuth } from '@/composables/useAuth';
@@ -19,6 +19,29 @@ const NAV_ITEMS: NavEntry[] = [
   { id: 'audit', label: '审计与日志', icon: 'audit' },
   { id: 'system', label: '成员与诊断', icon: 'members' },
 ];
+
+const SIDEBAR_STORAGE_KEY = 'elk-mcp-sidebar-collapsed';
+
+function loadInitialCollapsed(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+const collapsed = ref<boolean>(loadInitialCollapsed());
+
+function toggleCollapsed(): void {
+  collapsed.value = !collapsed.value;
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed.value ? '1' : '0');
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
 
 const { serverVersion } = useAuth();
 const { currentPage, navigate, openOpLog, shellMeta } = useNav();
@@ -45,7 +68,7 @@ const gitnexusDotTone = computed(() => {
 </script>
 
 <template>
-  <aside class="sidebar">
+  <aside class="sidebar" :class="{ collapsed }">
     <div class="brand">
       <div class="brand-mark">E</div>
       <span class="brand-name">elk-mcp</span>
@@ -60,10 +83,11 @@ const gitnexusDotTone = computed(() => {
         class="nav-item"
         :class="{ active: currentPage === item.id }"
         :data-page="item.id"
+        :title="collapsed ? item.label : undefined"
         @click="navigate(item.id)"
       >
         <AppIcon :name="item.icon" />
-        <span>{{ item.label }}</span>
+        <span class="nav-label">{{ item.label }}</span>
         <span class="nav-meta">
           <StatusDot
             v-if="item.id === 'overview' && shellMeta.overviewOk !== null"
@@ -87,13 +111,23 @@ const gitnexusDotTone = computed(() => {
     <div class="sidebar-foot">
       <button
         type="button"
+        class="sidebar-foot-btn sidebar-collapse-btn"
+        :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
+        :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'"
+        @click="toggleCollapsed"
+      >
+        <AppIcon name="sidebar" size="sm" />
+        <span class="sidebar-foot-label">{{ collapsed ? '展开侧边栏' : '收起侧边栏' }}</span>
+      </button>
+      <button
+        type="button"
         class="sidebar-foot-btn"
         title="点击查看托管 GitNexus 进程日志"
         @click="openOpLog('gitnexus-mcp.log')"
       >
         <StatusDot :tone="gitnexusDotTone" />
-        <span class="truncate">{{ gitnexusLabel }}</span>
-        <span class="mono subtle ml-auto">{{ gitnexusStatusText }}</span>
+        <span class="sidebar-foot-label truncate">{{ gitnexusLabel }}</span>
+        <span class="sidebar-foot-label mono subtle ml-auto">{{ gitnexusStatusText }}</span>
       </button>
     </div>
   </aside>

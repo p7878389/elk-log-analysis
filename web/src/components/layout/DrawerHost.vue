@@ -1,17 +1,35 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted } from 'vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { useDrawer } from '@/composables/useDrawer';
 import { CallDetailDrawer } from '@/views/audit';
 import { CloneDrawer, GcDrawer } from '@/views/storage';
-import { MemberFormDrawer, TokenRevealDrawer } from '@/views/system';
+import {
+  GitLabSourceDrawer,
+  MemberFormDrawer,
+  MemberTokenDrawer,
+  TokenRevealDrawer,
+} from '@/views/system';
 import { PrepareDrawer } from '@/views/workbench';
 import ChangePasswordDrawer from './ChangePasswordDrawer.vue';
 import TaskDetailDrawer from './TaskDetailDrawer.vue';
 import TasksDrawer from './TasksDrawer.vue';
 
+const WIDE_DRAWER_TYPES = new Set([
+  'member-token',
+  'call-detail',
+  'tasks',
+  'task-detail',
+  'gc',
+  'token-reveal',
+]);
+
 const { isOpen, current, canGoBack, back, close } = useDrawer();
 const { isOpen: confirmOpen, resolveConfirm } = useConfirm();
+
+const isWideDrawer = computed(() =>
+  Boolean(current.value && WIDE_DRAWER_TYPES.has(current.value.type)),
+);
 
 function onBackdropClick(e: MouseEvent): void {
   if (e.target === e.currentTarget) {
@@ -48,7 +66,7 @@ onBeforeUnmount(() => {
   >
     <aside
       class="drawer"
-      :class="{ 'drawer-wide': current?.type === 'token-reveal' }"
+      :class="{ 'drawer-wide': isWideDrawer }"
       role="dialog"
       aria-modal="true"
     >
@@ -81,6 +99,20 @@ onBeforeUnmount(() => {
       />
       <MemberFormDrawer
         v-else-if="current?.type === 'member-form'"
+        :payload="current.data"
+        :can-go-back="canGoBack"
+        @close="close"
+        @back="back"
+      />
+      <MemberTokenDrawer
+        v-else-if="current?.type === 'member-token'"
+        :payload="current.data"
+        :can-go-back="canGoBack"
+        @close="close"
+        @back="back"
+      />
+      <GitLabSourceDrawer
+        v-else-if="current?.type === 'gitlab-source'"
         :payload="current.data"
         :can-go-back="canGoBack"
         @close="close"

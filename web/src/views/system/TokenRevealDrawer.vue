@@ -25,10 +25,17 @@ import {
   type McpTokenMode,
 } from './mcpInstallers';
 
-const props = defineProps<{
-  payload: DrawerPayloadMap['token-reveal'];
-  canGoBack: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    payload: DrawerPayloadMap['token-reveal'];
+    canGoBack?: boolean;
+    fullPage?: boolean;
+  }>(),
+  {
+    canGoBack: false,
+    fullPage: false,
+  },
+);
 
 const emit = defineEmits<{
   (e: 'close'): void;
@@ -128,7 +135,291 @@ function handleCopyHandoff(): void {
 </script>
 
 <template>
+  <!-- Full-Page 2-Column Onboarding Wizard Mode (default when invoked from Members) -->
+  <div v-if="fullPage" class="stack-lg">
+    <div class="row">
+      <div class="flex gap-2">
+        <button type="button" class="btn btn-sm" @click="emit('close')">
+          ← 返回成员列表
+        </button>
+        <h1>{{ drawerTitle }}</h1>
+        <StatusBadge v-if="payload.applied" tone="success" dot>已生效</StatusBadge>
+        <StatusBadge v-else tone="warning" dot>未自动写入</StatusBadge>
+      </div>
+      <div class="flex gap-2">
+        <span v-if="payload.token" class="muted text-xs">
+          离开此页后将无法再查看明文 Token
+        </span>
+        <button
+          v-if="payload.token"
+          id="copy-handoff-btn"
+          type="button"
+          class="btn btn-primary"
+          @click="handleCopyHandoff"
+        >
+          <AppIcon name="copy" size="sm" />
+          <span>复制完整指引（直接发给成员）</span>
+        </button>
+        <button
+          v-else-if="!payload.applied && formattedTokensSnippet"
+          type="button"
+          class="btn btn-primary"
+          @click="copyText(formattedTokensSnippet, ' tokens.json 片段')"
+        >
+          <AppIcon name="copy" size="sm" />
+          <span>复制配置片段</span>
+        </button>
+        <button type="button" class="btn" @click="emit('close')">
+          完成
+        </button>
+      </div>
+    </div>
+
+    <NoticeBanner v-if="!payload.applied" tone="warn">
+      <span>
+        当前 <span class="mono">tokens.json</span> 未开启自动写入，成员
+        <strong class="mono">{{ payload.name }}</strong> 的变更尚未生效。请手动将右侧配置片段加入
+        <span class="mono">tokens.json</span>。
+      </span>
+    </NoticeBanner>
+
+    <div v-if="payload.token" class="wizard-grid">
+      <!-- Left Column: Credentials & Options -->
+      <div class="stack">
+        <section class="panel panel-pad stack">
+          <div class="row">
+            <h2>1. 一次性明文凭据</h2>
+            <button
+              id="copy-raw-token-btn"
+              type="button"
+              class="btn btn-sm"
+              @click="copyText(payload.token, '原始 Token')"
+            >
+              <AppIcon name="copy" size="sm" />
+              <span>仅复制 Token</span>
+            </button>
+          </div>
+          <p class="muted text-xs">
+            明文 Token 仅展示这一次，请选择成员使用的 AI 客户端一键复制安装命令。
+          </p>
+          <div class="token-bar">
+            <div class="flex-nowrap min-w-0 flex-1">
+              <span class="token-bar-label">TOKEN</span>
+              <code class="mono text-xs truncate">{{ payload.token }}</code>
+            </div>
+            <span class="token-bar-perm">{{ permSummary }}</span>
+          </div>
+        </section>
+
+        <section class="panel panel-pad stack">
+          <h2>2. 安装选项与客户端</h2>
+          <div class="field">
+            <label class="field-label" for="mcp-base-url">MCP 服务地址</label>
+            <div class="flex-nowrap">
+              <input
+                id="mcp-base-url"
+                v-model="baseUrl"
+                type="url"
+                class="mono flex-1 min-w-0"
+                placeholder="https://elk-mcp.example.com"
+              />
+              <span class="muted mono text-xs shrink-0">/mcp</span>
+            </div>
+          </div>
+
+          <label
+            class="check-label"
+            :class="{ 'opacity-70': !payload.code }"
+            :title="
+              payload.code
+                ? '同时配置 elk 与 gitnexus-remote 两个 MCP 端点'
+                : '该成员未开启 code 权限，无法使用 gitnexus-remote'
+            "
+          >
+            <input
+              id="opt-gitnexus"
+              v-model="includeGitnexus"
+              type="checkbox"
+              :disabled="!payload.code"
+            />
+            <span>
+              同时安装 <code class="mono text-fg">gitnexus-remote</code>（源码调用链）
+            </span>
+          </label>
+
+          <div class="field">
+            <span class="field-label">密钥写入方式</span>
+            <SegmentedControl v-model="tokenMode" :options="tokenModeOptions" compact />
+          </div>
+
+          <NoticeBanner v-if="tokenMode === 'inline'" tone="warn">
+            <span>
+              开箱即用模式：右侧命令直接内嵌明文 Token，复制即可使用，请通过私密渠道发给本人。
+            </span>
+          </NoticeBanner>
+          <NoticeBanner v-else tone="success">
+            <span>
+              环境变量模式：配置文件不落明文密钥，需先在本机设置 <span class="mono">ELK_MCP_TOKEN</span>。
+            </span>
+          </NoticeBanner>
+
+          <div class="field pt-2 border-t">
+            <div class="row">
+              <span class="field-label">选择 AI 客户端</span>
+              <SegmentedControl v-model="os" :options="osOptions" compact />
+            </div>
+            <div class="mcp-client-grid" role="tablist" aria-label="选择 MCP 客户端">
+              <button
+                v-for="item in MCP_CLIENTS"
+                :key="item.id"
+                type="button"
+                role="tab"
+                :aria-selected="selectedClient === item.id"
+                class="mcp-client-tab"
+                :class="{ active: selectedClient === item.id }"
+                @click="selectedClient = item.id"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: Generated Commands & Verification -->
+      <div class="stack">
+        <div v-if="tokenMode === 'env'" class="mcp-step-box">
+          <div class="row">
+            <span class="font-medium text-fg text-sm">
+              步骤 1：设置本机环境变量 <code class="mono">ELK_MCP_TOKEN</code>
+            </span>
+            <button
+              type="button"
+              class="btn btn-sm"
+              @click="copyText(envSetupCmd, '环境变量命令')"
+            >
+              <AppIcon name="copy" size="sm" />
+              <span>复制命令</span>
+            </button>
+          </div>
+          <CodeViewer :content="envSetupCmd" />
+        </div>
+
+        <div v-if="selectedClient === 'ccswitch'" class="mcp-step-box">
+          <div class="row">
+            <span class="font-medium text-fg text-sm">同步启用到哪些应用：</span>
+            <div class="flex gap-3">
+              <label
+                v-for="app in CCSWITCH_APPS"
+                :key="app.id"
+                class="check-label"
+              >
+                <input
+                  type="checkbox"
+                  :checked="ccsApps.includes(app.id)"
+                  @change="toggleCcsApp(app.id, ($event.target as HTMLInputElement).checked)"
+                />
+                <span>{{ app.label }}</span>
+              </label>
+            </div>
+          </div>
+          <div class="flex gap-2">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              @click="copyText(ccsLink, 'CC Switch 导入链接')"
+            >
+              <AppIcon name="copy" size="sm" />
+              <span>一键复制 CC Switch 导入链接</span>
+            </button>
+            <a :href="ccsLink" rel="noopener" class="btn btn-sm mcp-link-btn">
+              直接唤起本机 CC Switch
+            </a>
+          </div>
+        </div>
+
+        <div class="mcp-code-card">
+          <div class="mcp-code-head">
+            <div class="flex gap-2 min-w-0">
+              <span class="font-semibold text-fg text-sm truncate">
+                {{ clientPayload.primaryTitle }}
+              </span>
+              <StatusBadge tone="info">{{ clientPayload.primaryBadge }}</StatusBadge>
+            </div>
+            <button
+              id="copy-primary-btn"
+              type="button"
+              class="btn btn-primary btn-sm shrink-0"
+              @click="copyText(clientPayload.primaryCode, clientPayload.primaryTitle)"
+            >
+              <AppIcon name="copy" size="sm" />
+              <span>一键复制</span>
+            </button>
+          </div>
+          <CodeViewer :content="clientPayload.primaryCode" />
+        </div>
+
+        <details class="mcp-details" open>
+          <summary class="mcp-details-summary">
+            <span>{{ clientPayload.secondaryTitle }}</span>
+            <span class="muted text-xs">折叠 / 展开</span>
+          </summary>
+          <div class="mcp-details-body">
+            <div class="mcp-details-bar">
+              <span class="mono muted text-xs truncate">{{ clientPayload.configPath }}</span>
+              <button
+                type="button"
+                class="btn btn-sm shrink-0"
+                @click="copyText(clientPayload.secondaryCode, '配置文件片段')"
+              >
+                <AppIcon name="copy" size="sm" />
+                <span>复制片段</span>
+              </button>
+            </div>
+            <CodeViewer :content="clientPayload.secondaryCode" />
+          </div>
+        </details>
+
+        <div class="mcp-verify-box">
+          {{ clientPayload.verify }}
+        </div>
+
+        <div v-if="!payload.applied && formattedTokensSnippet" class="panel panel-pad stack-sm">
+          <div class="row">
+            <h3>tokens.json 配置片段（仅含 SHA-256）</h3>
+            <button
+              type="button"
+              class="btn btn-sm"
+              @click="copyText(formattedTokensSnippet, ' tokens.json 片段')"
+            >
+              <AppIcon name="copy" size="sm" />
+              <span>复制片段</span>
+            </button>
+          </div>
+          <CodeViewer :content="formattedTokensSnippet" />
+        </div>
+      </div>
+    </div>
+
+    <div v-else-if="!payload.applied && formattedTokensSnippet" class="panel panel-pad stack-sm">
+      <div class="row">
+        <h3>tokens.json 配置片段（仅含 SHA-256）</h3>
+        <button
+          type="button"
+          class="btn btn-sm"
+          @click="copyText(formattedTokensSnippet, ' tokens.json 片段')"
+        >
+          <AppIcon name="copy" size="sm" />
+          <span>复制片段</span>
+        </button>
+      </div>
+      <CodeViewer :content="formattedTokensSnippet" />
+    </div>
+  </div>
+
+  <!-- Legacy Drawer Mode Fallback -->
   <SlideDrawer
+    v-else
     embedded
     :title="drawerTitle"
     :can-go-back="canGoBack"

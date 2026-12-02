@@ -1,6 +1,7 @@
 import { reactive, readonly, ref } from 'vue';
 import type {
   AuditTab,
+  DrawerPayloadMap,
   NavPage,
   ShellLiveMeta,
   StorageTab,
@@ -37,6 +38,7 @@ const selectedOpLog = ref<string>('sync.log');
 const fromAudit = ref(false);
 const traceHandoff = ref<WorkbenchTraceHandoff | null>(null);
 const locateHandoff = ref<WorkbenchLocateHandoff | null>(null);
+const tokenReveal = ref<DrawerPayloadMap['token-reveal'] | null>(null);
 
 const shellMeta = reactive<ShellLiveMeta>({
   overviewOk: null,
@@ -78,6 +80,10 @@ export function useNav() {
     if (opts?.auditTab) auditTab.value = opts.auditTab;
     if (opts?.systemTab) systemTab.value = opts.systemTab;
 
+    if (page !== 'system' || (opts?.systemTab && opts.systemTab !== 'members')) {
+      tokenReveal.value = null;
+    }
+
     currentPage.value = page;
     if (typeof window !== 'undefined') {
       const nextHash = `#${page}`;
@@ -105,7 +111,27 @@ export function useNav() {
   }
 
   function setSystemTab(tab: SystemTab): void {
+    if (tab !== 'members') {
+      tokenReveal.value = null;
+    }
     systemTab.value = tab;
+  }
+
+  function openTokenReveal(payload: DrawerPayloadMap['token-reveal']): void {
+    drawer.close();
+    tokenReveal.value = payload;
+    systemTab.value = 'members';
+    currentPage.value = 'system';
+    if (typeof window !== 'undefined') {
+      if (window.location.hash !== '#system') {
+        window.location.hash = '#system';
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }
+
+  function closeTokenReveal(): void {
+    tokenReveal.value = null;
   }
 
   function setSelectedOpLog(fileName: string): void {
@@ -175,6 +201,7 @@ export function useNav() {
     fromAudit: readonly(fromAudit),
     traceHandoff: readonly(traceHandoff),
     locateHandoff: readonly(locateHandoff),
+    tokenReveal: readonly(tokenReveal),
     shellMeta: readonly(shellMeta),
     navigate,
     setWorkbenchMode,
@@ -182,6 +209,8 @@ export function useNav() {
     setStorageTab,
     setAuditTab,
     setSystemTab,
+    openTokenReveal,
+    closeTokenReveal,
     setSelectedOpLog,
     openOpLog,
     jumpToTrace,

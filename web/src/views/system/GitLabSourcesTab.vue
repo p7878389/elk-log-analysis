@@ -1,117 +1,182 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { adminFetch, formatApiError } from '@/api/client';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import NoticeBanner from '@/components/ui/NoticeBanner.vue';
+import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { useAuth } from '@/composables/useAuth';
 import { useConfirm } from '@/composables/useConfirm';
+import { useDrawer } from '@/composables/useDrawer';
 import { useTasks } from '@/composables/useTasks';
-import type { AdminTask } from '@/types/api';
+import { useToast } from '@/composables/useToast';
+import type { AdminTask, GitLabSourceItem } from '@/types/api';
 
-interface Source { id: string; name: string; url: string; groups: string; state: string; finished: string | null }
-const blank = () => ({ id: '', name: '', url: '', groups: '', token: '' });
-const draft = ref(blank());
-const editing = ref(false);
-const items = ref<Source[]>([]);
+const items = ref<GitLabSourceItem[]>([]);
 const environment = ref('');
 const busy = ref(false);
 const message = ref('');
-const preview = ref<string[]>([]);
-const { user, writeEnabled, writeHint } = useAuth();
-const writable = computed(() => writeEnabled.value && user.value?.code);
-const { confirm } = useConfirm();
-const { dispatchTask } = useTasks();
+const error = ref('');
 
-async function load() {
-  const data = await adminFetch<{items: Source[]; environment: string}>('/gitlab/sources');
-  items.value = data.items;
-  environment.value = data.environment;
+const { user, writeEnabled, writeHint } = useAuth();
+const writable = computed(() => writeEnabled.value && Boolean(user.value?.code));
+const { confirm } = useConfirm();
+const { openGitLabSourceDrawer } = useDrawer();
+const { dispatchTask } = useTasks();
+const { showToast } = useToast();
+
+async function load(): Promise<void> {
+  const data = await adminFetch<{ items: GitLabSourceItem[]; environment: string }>('/gitlab/sources');
+  items.value = data.items ?? [];
+  environment.value = data.environment ?? '';
 }
-async function refresh() {
-  try { await load(); } catch (e) { message.value = formatApiError(e); }
-}
-function edit(source?: Source) {
-  draft.value = source ? { id: source.id, name: source.name, url: source.url, groups: source.groups, token: '' } : blank();
-  preview.value = [];
-  message.value = '';
-  editing.value = true;
-}
-function close() {
-  editing.value = false;
-  draft.value = blank();
-}
-async function submit(test: boolean) {
-  busy.value = true;
-  message.value = '';
-  preview.value = [];
+
+async function refresh(): Promise<void> {
+  error.value = '';
   try {
-    if (test) {
-      const res = await adminFetch<{total: number; projects: string[]}>('/gitlab/sources/test', {method:'POST', body:draft.value});
-      message.value = `连接成功，可同步 ${res.total} 个项目`;
-      preview.value = res.projects;
-    } else {
-      await adminFetch('/gitlab/sources', {method:'POST', body:draft.value});
-      close();
-      await load();
-      message.value = '来源已保存，下次同步即生效。';
-    }
-  } catch (e) { message.value = formatApiError(e); }
-  finally { busy.value = false; }
+    await load();
+  } catch (e) {
+    error.value = formatApiError(e);
+  }
 }
-async function remove(source: Source) {
-  if (!await confirm({title: `移除 ${source.name}？`, desc: '将删除此来源的凭据并停止后续同步。已下载的仓库会保留。', confirmText:'移除', danger:true})) return;
+
+function openSourceForm(source?: GitLabSourceItem): void {
+  openGitLabSourceDrawer(source ?? null, (msg) => {
+    message.value = msg;
+    void refresh();
+  });
+}
+
+async function remove(source: GitLabSourceItem): Promise<void> {
+  if (
+    !(await confirm({
+      title: `移除 ${source.name}？`,
+      desc: '将删除此来源的凭据并停止后续同步。已下载的仓库会保留。',
+      confirmText: '移除',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
   busy.value = true;
+  error.value = '';
   try {
-    await adminFetch('/gitlab/sources', {method:'DELETE', body:{id:source.id}});
+    await adminFetch('/gitlab/sources', { method: 'DELETE', body: { id: source.id } });
     await load();
     message.value = '来源已移除。';
-  } catch (e) { message.value = formatApiError(e); }
-  finally { busy.value = false; }
+    showToast('来源已移除');
+  } catch (e) {
+    error.value = formatApiError(e);
+  } finally {
+    busy.value = false;
+  }
 }
-async function sync(source: Source) {
+
+async function sync(source: GitLabSourceItem): Promise<void> {
   busy.value = true;
+  error.value = '';
   try {
-    await dispatchTask(() => adminFetch<AdminTask>('/repos/sync', {method:'POST', body:{source_id:source.id}}),
-      {label:source.name, openDrawer:'detail', onCompleted:refresh});
+    await dispatchTask(
+      () => adminFetch<AdminTask>('/repos/sync', { method: 'POST', body: { source_id: source.id } }),
+      { label: source.name, openDrawer: 'detail', onCompleted: refresh },
+    );
     await refresh();
-  } catch (e) { message.value = formatApiError(e); }
-  finally { busy.value = false; }
+  } catch (e) {
+    error.value = formatApiError(e);
+  } finally {
+    busy.value = false;
+  }
 }
+
 onMounted(refresh);
 </script>
 
 <template>
-  <section class="panel">
-    <div class="panel-head"><h3>GitLab 仓库来源</h3>
-      <button class="btn btn-primary" :disabled="!writable || busy || editing" @click="edit()">新增来源</button>
-    </div>
-    <div class="panel-pad stack">
-      <p v-if="!writable" class="muted">{{ writeHint || '配置来源需要源码权限及可写的管理台地址。' }}</p>
-      <p v-if="environment">环境变量来源 · {{ environment }}</p>
-      <p v-if="!items.length && !environment && !editing" class="muted">添加 GitLab 实例，可按组自动发现并同步仓库。</p>
-      <div v-for="item in items" :key="item.id" class="source-row">
-        <div><strong>{{ item.name }}</strong><div class="mono">{{ item.url }}</div>
-          <small>{{ item.groups || '全部成员项目' }} · Token 已配置 · {{ item.state }} {{ item.finished }}</small></div>
-        <div class="flex gap-2"><button class="btn" :disabled="!writable || busy || editing" @click="edit(item)">编辑</button>
-          <button class="btn" :disabled="!writable || busy || editing" @click="sync(item)">立即同步</button>
-          <button class="btn" :disabled="!writable || busy || editing" @click="remove(item)">移除</button></div>
-      </div>
-      <form v-if="editing" class="stack source-form" @submit.prevent="submit(false)" @input="preview=[]; message=''">
-        <h3>{{ draft.id ? '编辑来源' : '新增来源' }}</h3>
-        <label class="field-label">来源名称<input v-model="draft.name" class="input" required maxlength="80" placeholder="例如：研发平台"></label>
-        <label class="field-label">GitLab 实例地址<input v-model="draft.url" class="input" required type="url" placeholder="https://gitlab.example.com"></label>
-        <label class="field-label">组路径（可选）<input v-model="draft.groups" class="input" placeholder="backend, platform/services"></label>
-        <small class="muted">包含子组。留空时同步该账号作为成员加入的项目。</small>
-        <label class="field-label">访问令牌<input v-model="draft.token" class="input" type="password" autocomplete="new-password" :required="!draft.id" :placeholder="draft.id ? '留空沿用；变更实例地址须重新填写' : '需要 read_api 和 read_repository 权限'"></label>
-        <div class="flex gap-2"><button class="btn" type="button" :disabled="busy" @click="submit(true)">测试连接</button>
-          <button class="btn btn-primary" :disabled="busy">保存</button><button type="button" class="btn" :disabled="busy" @click="close()">取消</button></div>
-      </form>
-      <p v-if="message" role="status">{{ message }}</p>
-      <ul v-if="preview.length"><li v-for="path in preview" :key="path" class="mono">{{ path }}</li></ul>
-    </div>
-  </section>
-</template>
+  <div class="stack">
+    <NoticeBanner v-if="!writable" tone="warn">
+      <span>{{ writeHint || '配置来源需要源码权限及可写的管理台地址。' }}</span>
+    </NoticeBanner>
 
-<style scoped>
-.source-row { display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap; border-bottom:1px solid var(--border); padding-bottom:.75rem; overflow-wrap:anywhere }
-.source-form { max-width:42rem }
-.source-form label { display:grid; gap:.35rem }
-</style>
+    <NoticeBanner v-if="environment" tone="info">
+      <span>环境变量来源 · <span class="mono">{{ environment }}</span></span>
+    </NoticeBanner>
+
+    <NoticeBanner v-if="error" tone="error">
+      <span>{{ error }}</span>
+    </NoticeBanner>
+
+    <NoticeBanner v-if="message" tone="success">
+      <span>{{ message }}</span>
+    </NoticeBanner>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>GitLab 仓库来源</h2>
+        <button
+          type="button"
+          class="btn btn-primary btn-sm"
+          :disabled="!writable || busy"
+          @click="openSourceForm()"
+        >
+          <AppIcon name="plus" size="sm" />
+          <span>新增来源</span>
+        </button>
+      </div>
+
+      <div v-if="!items.length" class="empty-state">
+        {{
+          environment
+            ? '当前仅通过环境变量配置了 GitLab 来源，也可点击右上角「新增来源」添加更多实例。'
+            : '添加 GitLab 实例，可按组自动发现并同步仓库。'
+        }}
+      </div>
+
+      <div v-else>
+        <div
+          v-for="item in items"
+          :key="item.id"
+          class="panel-list-item clickable"
+          @click="writable && !busy && openSourceForm(item)"
+        >
+          <div class="stack-xs flex-1 min-w-0">
+            <div class="flex gap-2">
+              <strong>{{ item.name }}</strong>
+              <StatusBadge tone="success" dot>Token 已配置</StatusBadge>
+              <StatusBadge v-if="item.state" tone="default">{{ item.state }}</StatusBadge>
+            </div>
+            <div class="mono text-sm truncate">{{ item.url }}</div>
+            <div class="muted text-xs">
+              {{ item.groups || '全部成员项目' }}
+              <template v-if="item.finished"> · 上次同步 {{ item.finished }}</template>
+            </div>
+          </div>
+          <div class="flex gap-2 shrink-0" @click.stop>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="!writable || busy"
+              @click="openSourceForm(item)"
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="!writable || busy"
+              @click="sync(item)"
+            >
+              立即同步
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost text-error"
+              :disabled="!writable || busy"
+              @click="remove(item)"
+            >
+              移除
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>
