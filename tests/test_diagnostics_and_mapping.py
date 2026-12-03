@@ -8,11 +8,24 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'scripts'))
 import diag
+import code_core as code
 import elk_core as core
 import repo_sync
 
 
 class DiagnosticsAndMapping(unittest.TestCase):
+    def test_nova_cn_falls_back_to_exact_repo_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory) / 'nova-cn'
+            subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+            cfg = {'roots': [directory], 'service_map': {}}
+
+            result = code.resolve_service(cfg, service='nova-cn')
+            self.assertEqual((result['repo'], result['repo_path'], result['module']),
+                             ('nova-cn', str(repo), '.'))
+            with self.assertRaises(core.ElkError):
+                code.resolve_service(cfg, service='nova')
+
     def test_worktree_registration_read_without_git_process(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = pathlib.Path(directory)

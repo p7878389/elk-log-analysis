@@ -470,6 +470,11 @@ def resolve_service(cfg, host=None, service=None, repo=None, module=None):
         if suf:
             info.update(how="应用名后缀匹配（%s → %s）" % (key, suf[0]["app"]), matches=suf)
             return _primary(info)
+    repo_path = repo_map(cfg).get(key)
+    if repo_path:
+        info.update(how="仓库名精确匹配",
+                    matches=[{"repo": key, "repo_path": repo_path, "module": ".", "app": key}])
+        return _primary(info)
     names = sorted({e["app"] for e in cat if e["app"]} | {os.path.basename(e["module"]) for e in cat})
     close = difflib.get_close_matches(key, names, n=6, cutoff=0.5)
     raise core.ElkError(
