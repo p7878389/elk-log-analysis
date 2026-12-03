@@ -1,6 +1,6 @@
 /* Design System Tokens — Minimalist Zinc / Linear-Vercel Light & Dark Theme */
 :root {
-  --bg: #fafafa;
+  --bg: #f6f7f9;
   --surface: #ffffff;
   --surface-subtle: #f4f4f5;
   --surface-hover: #f4f4f5;
@@ -29,16 +29,18 @@
   --info-bg: #eff6ff;
   --info-border: #bfdbfe;
 
-  --code-bg: #18181b;
-  --code-fg: #e4e4e7;
+  --code-bg: #f4f4f5;
+  --code-fg: #18181b;
   --code-muted: #71717a;
-  --code-border: #27272a;
+  --code-border: #e4e4e7;
+  --code-hl-bg: rgba(220, 38, 38, 0.1);
+  --code-hl-fg: #991b1b;
 
-  --chart-1: #18181b;
-  --chart-2: #52525b;
-  --chart-3: #a1a1aa;
-  --chart-4: #d97706;
-  --chart-5: #2563eb;
+  --chart-1: #3b82f6;
+  --chart-2: #6366f1;
+  --chart-3: #94a3b8;
+  --chart-4: #f59e0b;
+  --chart-5: #10b981;
 
   --shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.04);
   --shadow-md: 0 8px 24px rgba(9, 9, 11, 0.08), 0 2px 6px rgba(9, 9, 11, 0.04);
@@ -54,19 +56,19 @@
 
 html[data-theme="dark"] {
   --bg: #09090b;
-  --surface: #111113;
-  --surface-subtle: #18181b;
-  --surface-hover: #1f1f23;
+  --surface: #111114;
+  --surface-subtle: #18181c;
+  --surface-hover: #202026;
   --border: #27272a;
   --border-strong: #3f3f46;
   --fg: #fafafa;
   --fg-secondary: #d4d4d8;
   --muted: #a1a1aa;
   --subtle: #71717a;
-  --accent: #fafafa;
+  --accent: #f4f4f5;
   --accent-hover: #e4e4e7;
   --accent-fg: #09090b;
-  --ring: rgba(250, 250, 250, 0.16);
+  --ring: rgba(250, 250, 250, 0.18);
 
   --success: #4ade80;
   --success-bg: rgba(34, 197, 94, 0.12);
@@ -86,12 +88,14 @@ html[data-theme="dark"] {
   --code-fg: #e4e4e7;
   --code-muted: #71717a;
   --code-border: #27272a;
+  --code-hl-bg: rgba(239, 68, 68, 0.22);
+  --code-hl-fg: #fecaca;
 
-  --chart-1: #fafafa;
-  --chart-2: #a1a1aa;
-  --chart-3: #52525b;
-  --chart-4: #f59e0b;
-  --chart-5: #60a5fa;
+  --chart-1: #60a5fa;
+  --chart-2: #818cf8;
+  --chart-3: #64748b;
+  --chart-4: #fbbf24;
+  --chart-5: #34d399;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);

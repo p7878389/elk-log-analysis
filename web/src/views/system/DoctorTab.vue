@@ -418,7 +418,12 @@ onMounted(async () => {
     </div>
 
     <div v-if="!doctorResult && !running" class="panel empty-state">
-      暂无诊断报告。点击上方 <strong>重新诊断</strong> 运行全链路系统体检（涵盖配置、ELK 连通性、依赖工具、映射覆盖率、Worktree 索引及日志健康）。
+      <span class="empty-icon" aria-hidden="true">
+        <AppIcon name="members" size="md" />
+      </span>
+      <span>
+        暂无诊断报告。点击上方 <strong>重新诊断</strong> 运行全链路系统体检（涵盖配置、ELK 连通性、依赖工具、映射覆盖率、Worktree 索引及日志健康）。
+      </span>
     </div>
 
     <div v-else-if="displayedSections.length > 0" class="grid-2">
@@ -426,6 +431,10 @@ onMounted(async () => {
         v-for="(sec, idx) in displayedSections"
         :key="sec.title || idx"
         class="panel panel-pad stack-sm"
+        :class="{
+          'panel-alert-error': sec.failCount > 0,
+          'panel-alert-warning': sec.failCount === 0 && sec.warnCount > 0,
+        }"
       >
         <div class="row">
           <h2>{{ sec.title }}</h2>

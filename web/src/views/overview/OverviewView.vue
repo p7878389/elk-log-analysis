@@ -552,6 +552,7 @@ onBeforeUnmount(() => {
         :value="elkKpi.value"
         :sub="elkKpi.sub"
         :dot-tone="elkKpi.dotTone"
+        :alert-tone="elkKpi.dotTone === 'error' ? 'error' : undefined"
         @click="navigate('system', { systemTab: 'envs' })"
       />
       <KpiCard
@@ -569,6 +570,13 @@ onBeforeUnmount(() => {
         :unit="diskKpi.unit"
         :sub="diskKpi.sub"
         :dot-tone="diskKpi.dotTone"
+        :alert-tone="
+          diskKpi.dotTone === 'error'
+            ? 'error'
+            : diskKpi.dotTone === 'warning'
+              ? 'warning'
+              : undefined
+        "
         @click="navigate('storage')"
       />
       <KpiCard
@@ -578,6 +586,7 @@ onBeforeUnmount(() => {
         :unit="repoKpi.unit"
         :sub="repoKpi.sub"
         :dot-tone="repoKpi.dotTone"
+        :alert-tone="repoKpi.dotTone === 'warning' ? 'warning' : undefined"
         @click="navigate('storage')"
       />
     </div>
@@ -664,7 +673,7 @@ onBeforeUnmount(() => {
             </div>
             <button
               type="button"
-              class="btn-link shrink-0"
+              class="btn btn-sm btn-ghost shrink-0"
               @click="openOpLog('gitnexus-mcp.log')"
             >
               日志 →
@@ -703,7 +712,7 @@ onBeforeUnmount(() => {
             </div>
             <button
               type="button"
-              class="btn-link shrink-0"
+              class="btn btn-sm shrink-0"
               :disabled="
                 !canMutateCode ||
                 syncingRepos ||
@@ -775,7 +784,7 @@ onBeforeUnmount(() => {
             </div>
             <button
               type="button"
-              class="btn-link btn-link-warning shrink-0"
+              class="btn btn-sm btn-ghost text-warning shrink-0"
               :disabled="!writeEnabled"
               :title="!writeEnabled ? writeHint || '当前处于只读模式' : undefined"
               @click="handleOpenGc"
@@ -792,7 +801,7 @@ onBeforeUnmount(() => {
           <h2>近 24h 异常与自愈动态</h2>
           <button
             type="button"
-            class="btn-link"
+            class="btn btn-sm btn-ghost"
             @click="navigate('audit', { auditTab: 'calls' })"
           >
             全部调用审计 →
@@ -813,7 +822,10 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="recentIncidents.length === 0" class="empty-state">
-          近 24h 无失败调用或运行时自愈动态
+          <span class="empty-icon" aria-hidden="true">
+            <AppIcon name="audit" size="md" />
+          </span>
+          <span>近 24h 无失败调用或运行时自愈动态</span>
         </div>
 
         <div v-else>
