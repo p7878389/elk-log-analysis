@@ -17,7 +17,9 @@ import {
   cleanBaseUrl,
   formatMemberPermsSummary,
   generateClientPayload,
+  inspectMcpBaseUrl,
   MCP_CLIENTS,
+  pickDefaultMcpBaseUrl,
   type CcSwitchApp,
   type McpClientId,
   type McpInstallOptions,
@@ -64,7 +66,7 @@ const ccsApps = ref<CcSwitchApp[]>(['claude', 'codex', 'gemini']);
 
 function getDefaultBaseUrl(): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return cleanBaseUrl(mcpBaseUrl.value || origin, origin);
+  return pickDefaultMcpBaseUrl(mcpBaseUrl.value, origin);
 }
 
 watch(
@@ -102,6 +104,7 @@ const installOptions = computed<McpInstallOptions>(() => ({
 }));
 
 const clientPayload = computed(() => generateClientPayload(installOptions.value));
+const baseUrlCheck = computed(() => inspectMcpBaseUrl(installOptions.value.baseUrl));
 const envSetupCmd = computed(() =>
   buildEnvSetupCommand(props.payload.token, os.value),
 );
@@ -226,6 +229,10 @@ function handleCopyHandoff(): void {
               <span class="muted mono text-xs shrink-0">/mcp</span>
             </div>
           </div>
+
+          <NoticeBanner v-if="baseUrlCheck.warning" tone="warn">
+            <span>{{ baseUrlCheck.warning }}</span>
+          </NoticeBanner>
 
           <label
             class="check-label"
@@ -483,6 +490,10 @@ function handleCopyHandoff(): void {
             <span class="muted mono text-xs shrink-0">/mcp</span>
           </div>
         </div>
+
+        <NoticeBanner v-if="baseUrlCheck.warning" tone="warn">
+          <span>{{ baseUrlCheck.warning }}</span>
+        </NoticeBanner>
 
         <div class="row pt-2 border-t">
           <label

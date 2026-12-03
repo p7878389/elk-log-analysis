@@ -4,6 +4,7 @@ import MemberCredential from './MemberCredential.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CodeViewer from '@/components/ui/CodeViewer.vue';
 import KeyValueGrid from '@/components/ui/KeyValueGrid.vue';
+import NoticeBanner from '@/components/ui/NoticeBanner.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import SlideDrawer from '@/components/ui/SlideDrawer.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
@@ -15,7 +16,9 @@ import {
   cleanBaseUrl,
   formatMemberPermsSummary,
   generateClientPayload,
+  inspectMcpBaseUrl,
   MCP_CLIENTS,
+  pickDefaultMcpBaseUrl,
   type McpClientId,
   type McpOsMode,
 } from './mcpInstallers';
@@ -41,14 +44,22 @@ const osOptions: SegmentedOption<McpOsMode>[] = [
 
 const selectedClient = ref<McpClientId>('claude');
 const os = ref<McpOsMode>('unix');
+const baseUrl = ref('');
 
 const member = computed(() => props.payload.member);
+
+function getDefaultBaseUrl(): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return pickDefaultMcpBaseUrl(mcpBaseUrl.value, origin);
+}
 
 watch(
   () => props.payload.member.name,
   () => {
     selectedClient.value = 'claude';
+    baseUrl.value = getDefaultBaseUrl();
   },
+  { immediate: true },
 );
 
 const fullHash = computed(() => member.value.sha256 || '');
@@ -78,16 +89,16 @@ const kvItems = computed<KeyValueItem[]>(() => {
   ];
 });
 
-const baseUrl = computed(() => {
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return cleanBaseUrl(mcpBaseUrl.value || origin, origin);
-});
+const effectiveBaseUrl = computed(() =>
+  cleanBaseUrl(baseUrl.value, getDefaultBaseUrl()),
+);
+const baseUrlCheck = computed(() => inspectMcpBaseUrl(effectiveBaseUrl.value));
 
 const clientPayload = computed(() =>
   generateClientPayload({
     memberName: member.value.name,
     token: '',
-    baseUrl: baseUrl.value,
+    baseUrl: effectiveBaseUrl.value,
     memberCode: member.value.code,
     memberProd: member.value.prod,
     memberAdmin: member.value.admin,
@@ -180,6 +191,24 @@ function handleRotate(): void {
         <h3>客户端接入配置（环境变量模式 · ${ELK_MCP_TOKEN}）</h3>
         <SegmentedControl v-model="os" :options="osOptions" compact />
       </div>
+
+      <div class="mcp-url-row">
+        <label class="field-label shrink-0" for="member-mcp-base-url">MCP 服务地址</label>
+        <div class="flex-nowrap flex-1 min-w-0">
+          <input
+            id="member-mcp-base-url"
+            v-model="baseUrl"
+            type="text"
+            class="mono flex-1 min-w-0"
+            placeholder="https://elk-mcp.example.com"
+          />
+          <span class="muted mono text-xs shrink-0">/mcp</span>
+        </div>
+      </div>
+
+      <NoticeBanner v-if="baseUrlCheck.warning" tone="warn">
+        <span>{{ baseUrlCheck.warning }}</span>
+      </NoticeBanner>
 
       <div class="mcp-client-grid" role="tablist" aria-label="选择 MCP 客户端">
         <button

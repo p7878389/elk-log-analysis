@@ -591,5 +591,89 @@ class AdminAuthSessionHttpTests(unittest.TestCase):
             self.assertNotIn("pbkdf2_sha256$", proc_list.stdout)
 
 
+class McpPublicUrlTests(unittest.TestCase):
+    class _Req:
+        def __init__(self, headers=None):
+            self.headers = headers or {}
+
+    class _HttpMod:
+        HOST = "0.0.0.0"
+        PORT = 8765
+
+    def test_resolve_mcp_base_url_prefers_host_ip_over_loopback(self):
+        req = self._Req({"Host": "127.0.0.1:18765"})
+        env = {
+            "ELK_HTTP_ADMIN_ORIGIN": "http://127.0.0.1:18765,http://localhost:18765",
+            "ELK_HOST_IP": "192.168.10.25",
+            "ELK_HTTP_PUBLISH": "0.0.0.0:9765",
+        }
+        self.assertEqual(
+            admin_auth.resolve_mcp_base_url(req, self._HttpMod, server_port=8765, environ=env),
+            "http://192.168.10.25:9765",
+        )
+
+        # Explicit publish bind IP takes precedence over ELK_HOST_IP
+        env_pub = dict(env, ELK_HTTP_PUBLISH="10.20.30.40:8765")
+        self.assertEqual(
+            admin_auth.resolve_mcp_base_url(req, self._HttpMod, server_port=8765, environ=env_pub),
+            "http://10.20.30.40:8765",
+        )
+
+        # ELK_MCP_PUBLIC_URL overrides ELK_DOMAIN and ELK_HOST_IP
+        env_explicit = dict(env, ELK_DOMAIN="elk.example.com", ELK_MCP_PUBLIC_URL="https://mcp.example.com:8443/")
+        self.assertEqual(
+            admin_auth.resolve_mcp_base_url(req, self._HttpMod, server_port=8765, environ=env_explicit),
+            "https://mcp.example.com:8443",
+        )
+
+        # Non-loopback Host header is respected before ELK_HOST_IP
+        lan_req = self._Req({"Host": "192.168.10.99:8765"})
+        self.assertEqual(
+            admin_auth.resolve_mcp_base_url(lan_req, self._HttpMod, server_port=8765, environ={"ELK_HOST_IP": "192.168.10.25"}),
+            "http://192.168.10.99:8765",
+        )
+
+    def test_container_never_probes_bridge_ip_and_native_wildcard_autodetects(self):
+        req = self._Req({"Host": "127.0.0.1:8765"})
+        with patch.object(admin_auth, "is_container_env", return_value=True), \
+             patch.object(admin_auth, "detect_host_ip", return_value="172.17.0.2") as mock_detect:
+            url = admin_auth.resolve_mcp_base_url(req, self._HttpMod, server_port=8765, environ={})
+            self.assertEqual(url, "http://127.0.0.1:8765")
+            mock_detect.assert_not_called()
+
+        with patch.object(admin_auth, "is_container_env", return_value=False), \
+             patch.object(admin_auth, "detect_host_ip", return_value="192.168.1.88"):
+            url = admin_auth.resolve_mcp_base_url(req, self._HttpMod, server_port=8765, environ={})
+            self.assertEqual(url, "http://192.168.1.88:8765")
+
+
+class AdminSessionClientsUrlTests(unittest.TestCase):
+    setUp = batch1.AdminBatch1Tests.setUp
+    tearDown = batch1.AdminBatch1Tests.tearDown
+    req = batch1.AdminBatch1Tests.req
+    origin_hdrs = AdminAuthSessionHttpTests.origin_hdrs
+
+    def test_token_create_clients_prefers_public_url_over_loopback_origin(self):
+        admin_users.reset_runtime_state()
+        admin_auth.RATE_LIMITER.reset()
+        admin_users.set_user_password("sysadmin", password="SysAdminPass123", prod=True, code=True, http_mod=http)
+        st, hdrs, _ = self.req(
+            "POST", "/api/admin/auth/login",
+            headers=self.origin_hdrs(),
+            body={"username": "sysadmin", "password": "SysAdminPass123"},
+        )
+        self.assertEqual(st, 200)
+        sid = _extract_cookie_value(hdrs.get("Set-Cookie", ""))
+        with patch.dict(os.environ, {"ELK_HOST_IP": "192.168.50.10"}):
+            st_c, _, created = self.req(
+                "POST", "/api/admin/tokens",
+                headers=self.origin_hdrs({"Cookie": "elk_admin_session=" + sid}),
+                body={"name": "lan-user", "prod": False, "admin": False, "code": True},
+            )
+            self.assertEqual(st_c, 200, created)
+            self.assertIn("http://192.168.50.10:%d/mcp" % self.port, created["clients"]["Claude Code"])
+            self.assertNotIn("127.0.0.1", created["clients"]["Claude Code"])
+
+
 if __name__ == "__main__":
     unittest.main()

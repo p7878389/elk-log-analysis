@@ -151,6 +151,32 @@ boot_hint() {
   fi
 }
 
+# 在宿主机侧探测默认出口 IP（避免容器内回落到 127.0.0.1 或容器网桥 IP），未显式配置时透传给容器
+detect_host_ip() {
+  [ -z "${ELK_HOST_IP:-}" ] && [ -z "$(env_get ELK_HOST_IP)" ] || return 0
+  ip=""
+  if command -v ip >/dev/null 2>&1; then
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | head -n 1 || true)
+  fi
+  if [ -z "$ip" ] && command -v route >/dev/null 2>&1 && command -v ipconfig >/dev/null 2>&1; then
+    iface=$(route -n get default 2>/dev/null | sed -n 's/.*interface: *//p' | head -n 1 || true)
+    [ -z "$iface" ] || ip=$(ipconfig getifaddr "$iface" 2>/dev/null || true)
+  fi
+  if [ -z "$ip" ]; then
+    py=$(command -v python3 || command -v python || true)
+    if [ -n "$py" ]; then
+      ip=$("$py" -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(("8.8.8.8",80)); print(s.getsockname()[0]); s.close()' 2>/dev/null || true)
+    fi
+  fi
+  if [ -z "$ip" ] && command -v hostname >/dev/null 2>&1; then
+    ip=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -vE '^(127\.|169\.254\.|172\.17\.|0\.)' | head -n 1 || true)
+  fi
+  case "$ip" in
+    ""|127.*|0.*|169.254.*) return 0 ;;
+  esac
+  export ELK_HOST_IP="$ip"
+}
+
 cmd_up() {
   [ -n "$LOAD" ] && load_image "$LOAD"
   init_files
@@ -165,6 +191,7 @@ cmd_up() {
   check_elk_config
   ensure_image
   detect_storage
+  detect_host_ip
   prepare_dirs   # 在任何 docker compose run 之前：否则 Docker 会以 root 自动创建宿主机数据目录
   before=$(docker compose ps -q elk-mcp)
   old=""

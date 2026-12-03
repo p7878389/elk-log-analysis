@@ -2,6 +2,7 @@
 import ipaddress
 import math
 import os
+import socket
 import ssl
 import threading
 import time
@@ -299,9 +300,102 @@ def build_session_cookie(token_value, max_age, secure=False):
     return "; ".join(attrs)
 
 
-def resolve_mcp_base_url(handler, http_mod, server_port=None, environ=None):
-    """解析公开访问的 MCP 基础 URL（不含尾部斜杠）：ELK_DOMAIN -> 首个 ELK_HTTP_ADMIN_ORIGIN -> Host 头 -> 服务监听地址。"""
+def is_non_public_host(host):
+    """判断主机名/IP 是否为本机回环、未指定通配或链路本地地址（不可用于外部成员连接）。"""
+    if not host or not isinstance(host, str):
+        return True
+    h = host.strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if not h or h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return addr.is_loopback or addr.is_unspecified or addr.is_link_local
+
+
+def is_container_env(environ=None):
+    """判断是否运行在容器内部；容器内网卡通常是网桥内网 IP，不可当作宿主机对外地址。"""
     env = os.environ if environ is None else environ
+    if (env.get("ELK_IN_CONTAINER") or "").strip().lower() in ("1", "true", "yes"):
+        return True
+    if os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv"):
+        return True
+    try:
+        with open("/proc/1/cgroup", encoding="utf-8", errors="ignore") as f:
+            text = f.read(4096).lower()
+        return any(tag in text for tag in ("docker", "containerd", "kubepods", "lxc"))
+    except OSError:
+        return False
+
+
+def detect_host_ip():
+    """在非容器宿主机环境中，通过默认路由方向探测本机非回环出口 IPv4 地址。"""
+    for target in (("8.8.8.8", 80), ("1.1.1.1", 80), ("10.255.255.255", 1)):
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.connect(target)
+            ip = sock.getsockname()[0]
+        except OSError:
+            ip = ""
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        if ip and not is_non_public_host(ip):
+            return ip
+    return ""
+
+
+def _parse_publish(raw, default_port):
+    """解析 ELK_HTTP_PUBLISH（如 8765 / 0.0.0.0:8765 / 192.168.1.10:8765），返回 (bind_ip_or_None, port)。"""
+    text = (raw or "").strip()
+    if not text:
+        return None, int(default_port)
+    if text.isdigit():
+        return None, int(text)
+    if text.startswith("[") and "]:" in text:
+        host_part, port_part = text[1:].rsplit("]:", 1)
+        if port_part.isdigit():
+            return host_part.strip(), int(port_part)
+    if ":" in text:
+        host_part, port_part = text.rsplit(":", 1)
+        if port_part.isdigit():
+            return host_part.strip(), int(port_part)
+    return None, int(default_port)
+
+
+def _format_origin(scheme, host, port):
+    h = host.strip()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    h_fmt = "[%s]" % h if ":" in h else h
+    _, text = normalize_origin("%s://%s:%d" % (scheme, h_fmt, int(port)))
+    return text or ("%s://%s:%d" % (scheme, h_fmt, int(port)))
+
+
+def resolve_mcp_base_url(handler, http_mod, server_port=None, environ=None):
+    """解析对外可访问的 MCP 基础 URL（不含尾部斜杠）。
+
+    优先级：
+      1. ELK_MCP_PUBLIC_URL（显式对外 MCP 地址，支持覆盖域名或弹性公网 IP）
+      2. ELK_DOMAIN（推导 https://<ELK_DOMAIN>）
+      3. ELK_HTTP_ADMIN_ORIGIN 中首个非回环、非通配的 Origin
+      4. 请求 Host 头中的非回环、非通配主机
+      5. 宿主机发布地址 / 宿主机自动探测 IP（ELK_HTTP_PUBLISH 显式 IP → ELK_HOST_IP → 非容器通配监听本机出口探测）
+      6. 回落到当前 Host 或服务监听地址（仅用于纯本机测试/未探测到外部地址时兜底）
+    """
+    env = os.environ if environ is None else environ
+    explicit_mcp = (env.get("ELK_MCP_PUBLIC_URL") or "").strip()
+    if explicit_mcp:
+        _, text = normalize_origin(explicit_mcp)
+        if text:
+            return text
     domain = (env.get("ELK_DOMAIN") or "").strip()
     if domain:
         cand = domain if "://" in domain else ("https://" + domain)
@@ -311,25 +405,35 @@ def resolve_mcp_base_url(handler, http_mod, server_port=None, environ=None):
     explicit = (env.get("ELK_HTTP_ADMIN_ORIGIN") or "").strip()
     if explicit:
         for item in explicit.split(","):
-            _, text = normalize_origin(item)
-            if text:
+            key, text = normalize_origin(item)
+            if key and not is_non_public_host(key[1]):
                 return text
     scheme = "https" if is_secure_request(handler, http_mod, environ=env) else "http"
     headers = getattr(handler, "headers", None)
     host_hdr = (headers.get("Host") or "").strip() if headers is not None else ""
-    if host_hdr:
-        _, text = normalize_origin("%s://%s" % (scheme, host_hdr))
-        if text:
-            return text
-    host = (getattr(http_mod, "HOST", "") or "127.0.0.1").strip()
-    if host == "0.0.0.0":
-        host = "127.0.0.1"
-    elif host == "::":
-        host = "::1"
-    port = int(server_port or getattr(http_mod, "PORT", 8765))
-    h_fmt = "[%s]" % host if ":" in host and not host.startswith("[") else host
-    _, text = normalize_origin("%s://%s:%d" % (scheme, h_fmt, port))
-    return text or ("%s://%s:%d" % (scheme, h_fmt, port))
+    host_hdr_key, host_hdr_text = normalize_origin("%s://%s" % (scheme, host_hdr)) if host_hdr else (None, None)
+    if host_hdr_key and not is_non_public_host(host_hdr_key[1]):
+        return host_hdr_text
+
+    default_port = int(server_port or getattr(http_mod, "PORT", 8765))
+    pub_host, pub_port = _parse_publish(env.get("ELK_HTTP_PUBLISH"), default_port)
+    for cand_host in (pub_host, (env.get("ELK_HOST_IP") or "").strip()):
+        if cand_host and not is_non_public_host(cand_host):
+            return _format_origin(scheme, cand_host, pub_port)
+
+    listen_host = (getattr(http_mod, "HOST", "") or "127.0.0.1").strip()
+    if listen_host in ("0.0.0.0", "::") and not is_container_env(env):
+        detected = detect_host_ip()
+        if detected:
+            return _format_origin(scheme, detected, pub_port)
+
+    if host_hdr_text:
+        return host_hdr_text
+    if listen_host == "0.0.0.0":
+        listen_host = "127.0.0.1"
+    elif listen_host == "::":
+        listen_host = "::1"
+    return _format_origin(scheme, listen_host, default_port)
 
 
 def authenticate_admin(handler, http_mod, environ=None):

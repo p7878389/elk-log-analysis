@@ -80,6 +80,75 @@ export function cleanBaseUrl(raw: string, fallbackOrigin = ''): string {
   return fallback || 'https://elk-mcp.example.com';
 }
 
+export interface McpBaseUrlCheck {
+  isNonPublic: boolean;
+  warning: string;
+}
+
+export function inspectMcpBaseUrl(raw: string): McpBaseUrlCheck {
+  const cleaned = raw.trim().replace(/\/+$/, '');
+  if (!cleaned) {
+    return {
+      isNonPublic: true,
+      warning: '请输入对外可访问的宿主机 IP 或域名，否则成员端无法连接。',
+    };
+  }
+  try {
+    const parsed = new URL(cleaned);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host === '::1' ||
+      host === '::' ||
+      host === '0.0.0.0' ||
+      host.startsWith('127.') ||
+      host.startsWith('169.254.')
+    ) {
+      return {
+        isNonPublic: true,
+        warning:
+          '当前地址为本机回环或不可路由地址（localhost / 127.0.0.1），发给其他成员设备将无法连接，请改为宿主机 IP 或域名。',
+      };
+    }
+    if (/^172\.17\.\d+\.\d+$/.test(host)) {
+      return {
+        isNonPublic: false,
+        warning:
+          '当前地址属于 Docker 默认网桥段（172.17.x.x），请确认这是宿主机对外 IP，切勿使用容器内部 IP。',
+      };
+    }
+    if (host === 'elk-mcp.example.com' || host.endsWith('.example.com')) {
+      return {
+        isNonPublic: true,
+        warning: '当前为示例占位域名，请修改为实际的宿主机 IP 或域名。',
+      };
+    }
+  } catch {
+    return {
+      isNonPublic: true,
+      warning: 'MCP 服务地址格式无效，请填写如 http://192.168.1.10:8765 或 https://域名。',
+    };
+  }
+  return { isNonPublic: false, warning: '' };
+}
+
+export function pickDefaultMcpBaseUrl(
+  serverMcpBaseUrl: string,
+  windowOrigin = '',
+): string {
+  const serverCleaned = serverMcpBaseUrl.trim().replace(/\/+$/, '');
+  if (serverCleaned && !inspectMcpBaseUrl(serverCleaned).isNonPublic) {
+    return serverCleaned;
+  }
+  const originCleaned = windowOrigin.trim().replace(/\/+$/, '');
+  if (originCleaned && !inspectMcpBaseUrl(originCleaned).isNonPublic) {
+    return originCleaned;
+  }
+  return cleanBaseUrl(serverCleaned || originCleaned, originCleaned);
+}
+
 export function formatMemberPermsSummary(
   code: boolean,
   prod: boolean,

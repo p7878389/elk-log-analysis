@@ -10,7 +10,7 @@ import admin_users
 from admin_auth import (
     AuthRateLimiter, FORBIDDEN_WRITE_LIMITER, LOOPBACK_HOSTS, RATE_LIMITER,
     SESSION_COOKIE_NAME, authenticate_admin, build_session_cookie,
-    check_auth_origin, check_write_origin, client_ip, is_secure_request,
+    check_auth_origin, check_write_origin, client_ip, is_non_public_host, is_secure_request,
     normalize_origin, parse_session_cookie, resolve_admin_origins,
     resolve_mcp_base_url, _tokens_writable_info,
 )
@@ -369,8 +369,12 @@ def _handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None)
     if maintenance:
         status, payload = admin_maintenance.dispatch(http_mod, user, bearer, method, endpoint, body)
         if status == 200 and payload.get("token"):
-            origin = normalize_origin(handler.headers.get("Origin"))[1]
-            base_url = origin or resolve_mcp_base_url(handler, http_mod, server_port=server_port)
+            base_url = resolve_mcp_base_url(handler, http_mod, server_port=server_port)
+            base_key, _ = normalize_origin(base_url)
+            if not base_key or is_non_public_host(base_key[1]):
+                origin_key, origin_text = normalize_origin(handler.headers.get("Origin"))
+                if origin_key and not is_non_public_host(origin_key[1]):
+                    base_url = origin_text
             payload["clients"] = admin_maintenance.client_configs(base_url + http_mod.PATH)
         return _send_json(handler, status, payload)
 

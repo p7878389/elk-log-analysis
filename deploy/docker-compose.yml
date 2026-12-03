@@ -74,6 +74,8 @@ services:
     environment:
       ELK_CODE_GITNEXUS: /opt/gitnexus/current/lib/node_modules/gitnexus
       ELK_GITNEXUS_MCP: "1"        # 托管 gitnexus MCP，在 /gitnexus/mcp 以成员 token 转发
+      ELK_HOST_IP: ${ELK_HOST_IP:-}
+      ELK_HTTP_PUBLISH: ${ELK_HTTP_PUBLISH:-}
       PATH: /opt/gitnexus/current/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
     ports:
       # 默认只监听本机，由反向代理对外；内网直连在 .env 中设 ELK_HTTP_PUBLISH=8765

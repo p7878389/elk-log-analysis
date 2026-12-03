@@ -198,6 +198,24 @@ function Wait-Healthy {
   Fail "服务 60 秒内未就绪，以上是最近日志"
 }
 
+function Set-DetectedHostIp {
+  if ($env:ELK_HOST_IP -or (Get-EnvValue "ELK_HOST_IP")) { return }
+  foreach ($target in @("8.8.8.8", "1.1.1.1")) {
+    $udp = $null
+    try {
+      $udp = New-Object System.Net.Sockets.UdpClient
+      $udp.Connect($target, 80)
+      $ip = $udp.Client.LocalEndPoint.Address.IPAddressToString
+      if ($ip -and $ip -notmatch '^(127\.|0\.|169\.254\.)') {
+        $env:ELK_HOST_IP = $ip
+        return
+      }
+    } catch {} finally {
+      if ($udp) { $udp.Dispose() }
+    }
+  }
+}
+
 function Invoke-Up {
   $img = $Image
   if ($Load) { $loaded = Import-ImageFile $Load; if (-not $img) { $img = $loaded } }
@@ -214,6 +232,7 @@ function Invoke-Up {
   Assert-ElkConfig
   Confirm-Image
   Confirm-Storage
+  Set-DetectedHostIp
   $before = Invoke-Docker compose ps -q elk-mcp
   if ($before) { $old = Invoke-Docker exec $before readlink -f /opt/gitnexus/current }
   $token = $null
