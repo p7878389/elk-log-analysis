@@ -1,7 +1,7 @@
 ﻿# Docker 一键部署（Windows，Docker Desktop）。容器 restart: unless-stopped，Docker Desktop 启动后服务随之常驻。
 # 在部署目录（build-image.sh 生成的部署包解压处）运行，不在源码仓库中运行；本脚本不构建镜像。
 #   powershell -ExecutionPolicy Bypass -File docker-up.ps1 [up] [-Image 镜像] [-Load 镜像包.tar.gz] [-Tls] [-Publish 8765]
-#       首次运行：从模板创建 .env 后退出；在 .env 中填好 ELK 环境、密码等（全部用环境变量配置）再运行
+#       首次：若尚未配置 ELK 环境，会先从模板生成 .env 与 config\config.json 后退出；已提前写好 config\config.json 时自动补默认 .env 并直接启动
 #       之后：载入或拉取镜像 → 用 node 镜像安装 gitnexus（版本没变时跳过）→ 未配置成员 token 时生成管理员 token
 #             写入 .env → 后台启动 → 等待 /healthz。不需要预装 node / gitnexus
 #       -Load 载入 build-image.sh --save 导出的镜像包，并把 ELK_IMAGE 设为其中的镜像
@@ -89,9 +89,10 @@ function Get-ImageRef {
   return "elk-mcp:latest"
 }
 
-# 首次运行创建 .env 与 config\config.json，不启动：模板里没有真实的 ELK 地址和密码
+# 首次运行补齐缺失文件；仅当尚未配置任何 ELK 环境而新生成 config\config.json 时退出等待填写
 function Initialize-Files {
   $created = @()
+  $needElk = $false
   if (-not (Test-Path .env)) {
     Copy-Item .env.example .env
     Protect-File (Join-Path $PSScriptRoot ".env")
@@ -102,9 +103,9 @@ function Initialize-Files {
     Copy-Item config\config.example.json config\config.json
     Protect-File (Join-Path $PSScriptRoot "config\config.json")
     $created += "config\config.json"
+    $needElk = $true
   }
-  if ($created.Count -eq 0) { return $null }
-  return $created
+  return @{ Created = $created; NeedElk = $needElk }
 }
 
 # ELK 环境：config\config.json、.env 的 ELK_ENVIRONMENTS / ELK_ENVS，或旧版 config\envs.json
@@ -229,15 +230,17 @@ function Set-DetectedHostIp {
 function Invoke-Up {
   $img = $Image
   if ($Load) { $loaded = Import-ImageFile $Load; if (-not $img) { $img = $loaded } }
-  $created = Initialize-Files
+  $init = Initialize-Files
   if ($img) { Set-EnvValue "ELK_IMAGE" $img }
   if ($Tls) { Set-EnvValue "COMPOSE_PROFILES" "tls" }
   if ($Publish) { Set-EnvValue "ELK_HTTP_PUBLISH" $Publish }
-  # 函数返回空数组时得到 $null，单个元素时得到字符串，两种情况都按真假判断
-  if ($created) {
-    Write-Host "已从模板创建：$($created -join ', ')"
-    Write-Host "请在 config\config.json 中填写 ELK 环境（及可选预设管理员 admin_users / GitLab 来源），再重新运行本脚本"
+  if ($init.NeedElk) {
+    Write-Host "已从模板创建：$($init.Created -join ', ')"
+    Write-Host "请在 config\config.json 中填写 ELK 环境（elk.environments），再重新运行本脚本"
     exit 0
+  }
+  if ($init.Created.Count -gt 0) {
+    Write-Host "已按默认模板创建：$($init.Created -join ', ')"
   }
   Assert-ElkConfig
   Confirm-Image

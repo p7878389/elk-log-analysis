@@ -41,6 +41,37 @@ def normalize_origin(raw):
     return (parts.scheme, host, port), text
 
 
+def _collect_origins(scheme, hosts, port):
+    keys, texts = set(), []
+    for h in hosts:
+        key, text = normalize_origin(_format_origin(scheme, h, port))
+        if key and key not in keys:
+            keys.add(key)
+            texts.append(text)
+    return keys, texts
+
+
+def _publish_origin_hosts(pub_raw, env):
+    """从 ELK_HTTP_PUBLISH（及可选 ELK_HOST_IP）推导宿主机侧可访问的 Origin 主机列表与端口。"""
+    if not pub_raw or not (pub_raw.isdigit() or ":" in pub_raw):
+        return None, None
+    pub_host, pub_port = _parse_publish(pub_raw, 0)
+    if pub_port <= 0 or pub_port > 65535:
+        return None, None
+    if pub_host in LOOPBACK_HOSTS:
+        hosts = ["127.0.0.1", "localhost"] if pub_host in ("127.0.0.1", "localhost") else [pub_host]
+        return hosts, pub_port
+    if pub_host and pub_host not in ("0.0.0.0", "::"):
+        return [pub_host], pub_port
+    hosts = ["127.0.0.1", "localhost"]
+    if pub_host == "::":
+        hosts.append("::1")
+    host_ip = (env.get("ELK_HOST_IP") or "").strip()
+    if host_ip and not is_non_public_host(host_ip):
+        hosts.append(host_ip)
+    return hosts, pub_port
+
+
 def resolve_admin_origins(http_mod, server_port=None, environ=None):
     """解析管理写接口允许的同源基准（绝不参考 Host 或 X-Forwarded-*）。
 
@@ -48,7 +79,8 @@ def resolve_admin_origins(http_mod, server_port=None, environ=None):
       1. ELK_HTTP_ADMIN_ORIGIN / config.json http.admin_origin（显式配置，逗号分隔可多个）
       2. ELK_DOMAIN / config.json http.domain（推导 https://<ELK_DOMAIN>）
       3. 仅回环监听（127.0.0.1 / localhost / ::1）时默认使用监听协议 + 回环地址 + 端口
-      4. 非回环监听且未配置上述变量 → 空集合（管理 GET 只读可看，写接口一律 403）
+      4. 容器发布配置（ELK_HTTP_PUBLISH + 可选 ELK_HOST_IP）推导宿主机访问 Origin
+      5. 非回环监听且未配置上述变量 → 空集合（管理 GET 只读可看，写接口一律 403）
     """
     env = os.environ if environ is None else environ
     ucfg_http = unified_config.get_http_section(environ=env) if unified_config.is_enabled(environ=env) else {}
@@ -70,22 +102,20 @@ def resolve_admin_origins(http_mod, server_port=None, environ=None):
         if key:
             return {"keys": {key}, "origins": [text], "source": "ELK_DOMAIN",
                     "write_enabled": True, "hint": ""}
+    scheme = "https" if (env.get("ELK_HTTP_CERT") or ucfg_http.get("cert")) else "http"
     host = (getattr(http_mod, "HOST", "") or "").strip().lower()
     if host in LOOPBACK_HOSTS:
-        scheme = "https" if (env.get("ELK_HTTP_CERT") or ucfg_http.get("cert")) else "http"
         port = int(server_port or getattr(http_mod, "PORT", 8765))
-        cands = [host]
-        if host in ("127.0.0.1", "localhost"):
-            cands = ["127.0.0.1", "localhost"]
-        keys, texts = set(), []
-        for h in cands:
-            h_fmt = "[%s]" % h if ":" in h else h
-            key, text = normalize_origin("%s://%s:%d" % (scheme, h_fmt, port))
-            if key:
-                keys.add(key)
-                texts.append(text)
+        cands = ["127.0.0.1", "localhost"] if host in ("127.0.0.1", "localhost") else [host]
+        keys, texts = _collect_origins(scheme, cands, port)
         return {"keys": keys, "origins": texts, "source": "loopback",
                 "write_enabled": True, "hint": ""}
+    pub_hosts, pub_port = _publish_origin_hosts((env.get("ELK_HTTP_PUBLISH") or "").strip(), env)
+    if pub_hosts:
+        keys, texts = _collect_origins(scheme, pub_hosts, pub_port)
+        if keys:
+            return {"keys": keys, "origins": texts, "source": "publish",
+                    "write_enabled": True, "hint": ""}
     return {"keys": set(), "origins": [], "source": "unconfigured", "write_enabled": False,
             "hint": "非回环监听且未配置 admin_origin / ELK_HTTP_ADMIN_ORIGIN（或 ELK_DOMAIN），当前管理控制台仅开放只读查询；"
                     "请在 config.json 的 http.admin_origin（或 .env 的 ELK_HTTP_ADMIN_ORIGIN）中设置公开来源后生效。"}

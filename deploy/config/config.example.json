@@ -1,14 +1,8 @@
 {
-  "_comment": "elk-mcp 统一应用配置文件（config.json）。ELK 环境、HTTP、源码分析、系统管理员、成员 Token、GitLab 来源均集中于此；容器内挂载至 /config/config.json（可读写，权限建议 0600）。",
+  "_comment": "elk-mcp 统一配置文件。通常只需填写 elk.environments；admin_users、tokens 与 gitlab 可启动后在 /admin/ 网页中管理。其余高级项见 deploy/README.md。",
   "version": 1,
   "elk": {
     "default_env": "test",
-    "fields": {
-      "trace": "traceId"
-    },
-    "defaults": {
-      "mode": "kibana"
-    },
     "environments": [
       {
         "env": "test",
@@ -18,56 +12,7 @@
         "username": "log_reader",
         "password": "",
         "default": true
-      },
-      {
-        "env": "prod",
-        "url": "http://kibana.example.com",
-        "mode": "kibana",
-        "index": "app-prod-*",
-        "username": "log_reader",
-        "password": "",
-        "aliases": ["生产", "线上"],
-        "production": true,
-        "max_size": 2000
       }
     ]
-  },
-  "http": {
-    "host": "0.0.0.0",
-    "port": 8765,
-    "path": "/mcp",
-    "admin_ui": true,
-    "admin_origin": "",
-    "admin_session_ttl": 28800,
-    "allowed_origins": [],
-    "trusted_proxies": [],
-    "disabled_tools": [],
-    "gitnexus_mcp": true,
-    "gitnexus_port": 8767,
-    "no_auth": false,
-    "cert": "",
-    "key": ""
-  },
-  "code": {
-    "service_map": {},
-    "branches": {},
-    "fetch_ttl": 600,
-    "lease": 1800,
-    "gc_days": 10,
-    "gc_exact_days": 3,
-    "auto_index": true,
-    "refresh_interval": 1800
-  },
-  "admin_users": [],
-  "tokens": [],
-  "gitlab": {
-    "url": "",
-    "groups": "",
-    "exclude": "",
-    "interval": 21600,
-    "jobs": 4,
-    "index_envs": [],
-    "index_repos": [],
-    "sources": []
   }
 }

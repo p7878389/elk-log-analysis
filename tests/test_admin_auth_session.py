@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -673,6 +674,60 @@ class AdminSessionClientsUrlTests(unittest.TestCase):
             self.assertEqual(st_c, 200, created)
             self.assertIn("http://192.168.50.10:%d/mcp" % self.port, created["clients"]["Claude Code"])
             self.assertNotIn("127.0.0.1", created["clients"]["Claude Code"])
+
+    def test_ipv6_wildcard_publish_allows_loopback_write_on_published_port(self):
+        http_mod = SimpleNamespace(HOST="0.0.0.0", PORT=8765)
+        env = {"ELK_HTTP_PUBLISH": "[::]:9765"}
+        for origin, allowed in (("http://[::1]:9765", True),
+                                ("http://[::1]:8765", False),
+                                ("http://[2001:db8::1]:9765", False)):
+            with self.subTest(origin=origin):
+                handler = SimpleNamespace(headers={"Origin": origin})
+                error = admin_auth.check_write_origin(handler, http_mod, "POST", environ=env)
+                self.assertEqual(error is None, allowed, error)
+
+    def test_resolve_admin_origins_derives_from_publish_and_host_ip(self):
+        class _HttpMod:
+            HOST = "0.0.0.0"
+            PORT = 8765
+
+        # Bare 0.0.0.0 without publish remains read-only
+        bare = admin_auth.resolve_admin_origins(_HttpMod, server_port=8765, environ={})
+        self.assertFalse(bare["write_enabled"])
+        self.assertEqual(bare["origins"], [])
+
+        # Default loopback publish enables 127.0.0.1 & localhost writes
+        loop_pub = admin_auth.resolve_admin_origins(
+            _HttpMod, server_port=8765, environ={"ELK_HTTP_PUBLISH": "127.0.0.1:8765"},
+        )
+        self.assertTrue(loop_pub["write_enabled"])
+        self.assertEqual(loop_pub["source"], "publish")
+        self.assertEqual(loop_pub["origins"], ["http://127.0.0.1:8765", "http://localhost:8765"])
+
+        # Wildcard publish + ELK_HOST_IP enables both loopback and LAN IP
+        lan_pub = admin_auth.resolve_admin_origins(
+            _HttpMod, server_port=8765, environ={"ELK_HTTP_PUBLISH": "9765", "ELK_HOST_IP": "192.168.10.25"},
+        )
+        self.assertTrue(lan_pub["write_enabled"])
+        self.assertEqual(
+            lan_pub["origins"],
+            ["http://127.0.0.1:9765", "http://localhost:9765", "http://192.168.10.25:9765"],
+        )
+
+        # Explicit bind IP publish only enables that IP
+        ip_pub = admin_auth.resolve_admin_origins(
+            _HttpMod, server_port=8765, environ={"ELK_HTTP_PUBLISH": "10.20.30.40:8765"},
+        )
+        self.assertTrue(ip_pub["write_enabled"])
+        self.assertEqual(ip_pub["origins"], ["http://10.20.30.40:8765"])
+
+        # Explicit ELK_DOMAIN and ELK_HTTP_ADMIN_ORIGIN take precedence over publish
+        dom = admin_auth.resolve_admin_origins(
+            _HttpMod, server_port=8765,
+            environ={"ELK_HTTP_PUBLISH": "8765", "ELK_DOMAIN": "elk.example.com"},
+        )
+        self.assertEqual(dom["source"], "ELK_DOMAIN")
+        self.assertEqual(dom["origins"], ["https://elk.example.com"])
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@
      docker compose exec elk-mcp python /app/scripts/mcp_http.py admin-user reset-password admin
      ```
      非交互环境可附加 `--generate --must-change` 或 `--password <新密码>`；查看账号列表可执行 `admin-user list`，计算哈希可执行 `admin-user hash-password`。
-3. 管理写操作（包括首次页面初始化、修改密码与成员维护）需要浏览器的实际 Origin。例如上述 SSH 转发可设 `config/config.json` 的 `http.admin_origin` 为 `http://127.0.0.1:18765`（或在 `.env` 设 `ELK_HTTP_ADMIN_ORIGIN=http://127.0.0.1:18765`），域名反代可设 `https://<实际域名>`，省略 `/admin/`。
+3. 管理写操作（包括首次页面初始化、修改密码与成员维护）需要浏览器的实际 Origin。默认 Docker 本机端口（`127.0.0.1:8765`）、`--publish 8765` 内网直连（结合宿主机 IP）以及已配置 `ELK_DOMAIN` 的 HTTPS 访问会自动推导允许的 Origin；仅在使用不同本地端口的 SSH 转发（如设 `config/config.json` 的 `http.admin_origin` 为 `http://127.0.0.1:18765`，或在 `.env` 设 `ELK_HTTP_ADMIN_ORIGIN=http://127.0.0.1:18765`）或自定义反代域名时需显式填写。
 
 **旧 token 能否继续用？** 可以，条件是服务仍能加载同一 SHA-256 成员记录，且记录处于启用状态。升级前保留 `.env` 中的 `ELK_HTTP_TOKENS`、挂载的 `config/tokens.json` 和原 `/data` 卷中的 `tokens.json`。默认 Docker 配置会合并这三个来源；自定义 `ELK_HTTP_TOKENS_FILE` 时核对实际路径与挂载。普通成员原有 MCP 权限继续有效；脚本直调 `/api/admin/*` 仍支持具名 `admin: true` Bearer Token。调整权限时修改原条目，避免同一摘要在多个来源重复。
 
@@ -80,7 +80,7 @@ sudo ./docker-up.sh --image registry.example.com/ops/elk-mcp:<哈希>   # 用镜
 sudo ./docker-up.sh status                                    # 查看状态；另可单独执行 logs 或 down
 ```
 
-一键脚本第一次运行会从模板创建 `.env` 与 `config/config.json` 然后退出，填好后再运行：检查 ELK 环境已配置，镜像不在本机时从镜像仓库拉取，安装 gitnexus（见下方，版本没变时跳过）并在容器内校验，后台启动并等待 `/healthz` 就绪。若未预设管理员账号，脚本会提示用启动日志中的一次性 `Setup Token` 在 `/admin/` 页面完成初始化并自动登录。`--load` 会把 `ELK_IMAGE` 设为镜像包里的镜像；`--image`、`--tls`（同时启动 Caddy）、`--publish 8765`（内网直连）会写进 `.env`（`ELK_IMAGE`、`COMPOSE_PROFILES`、`ELK_HTTP_PUBLISH`），以后直接 `docker compose up -d` 也沿用同样的设置。
+一键脚本首次运行时若尚未配置 ELK 环境，会先从模板创建 `.env` 与 `config/config.json` 后退出；如果你已经提前写好 `config/config.json`，脚本会自动按默认模板补齐缺失的 `.env` 并直接启动，不再中断。启动流程依次为：检查 ELK 环境已配置，镜像不在本机时从镜像仓库拉取，安装 gitnexus（见下方，版本没变时跳过）并在容器内校验，后台启动并等待 `/healthz` 就绪。若未预设管理员账号，脚本会提示用启动日志中的一次性 `Setup Token` 在 `/admin/` 页面完成初始化并自动登录。`--load` 会把 `ELK_IMAGE` 设为镜像包里的镜像；`--image`、`--tls`（同时启动 Caddy）、`--publish 8765`（内网直连）会写进 `.env`（`ELK_IMAGE`、`COMPOSE_PROFILES`、`ELK_HTTP_PUBLISH`），以后直接 `docker compose up -d` 也沿用同样的设置。
 
 Windows（Docker Desktop）在部署目录用 PowerShell 运行 `docker-up.ps1`，参数为 `-Image`、`-Load`、`-Tls`、`-Publish`。
 
@@ -168,7 +168,14 @@ curl http://127.0.0.1:8765/healthz                # 返回 ok
 
 ### 方式二：原生运行（不用 Docker）
 
-先在 `.env` 中打开「原生部署」段，其中的相对路径按 `.env` 所在目录解析。
+将 `deploy/config/config.example.json` 复制为 `deploy/config/config.json`，填写 `elk.environments`。在 `deploy/.env` 中加入以下配置（文件不存在时新建）。相对路径按 `.env` 所在目录解析。
+
+```dotenv
+ELK_CONFIG_FILE=config/config.json
+ELK_CODE_CACHE=data/cache
+```
+
+需要源码分析时，可再设置 `ELK_CODE_ROOT` 指向本机仓库目录。
 
 | 系统 | 做法 |
 |---|---|
@@ -180,8 +187,7 @@ curl http://127.0.0.1:8765/healthz                # 返回 ok
 
 #### Windows 当前用户部署（无需管理员）
 
-先创建 `deploy/.env`、`deploy/config/envs.json` 和 `deploy/config/tokens.json`，
-并在 `.env` 中启用上面的原生部署配置。使用真实 Python 安装路径，或让脚本通过 `py -3` 自动查找：
+先按上面的步骤填写 `deploy/.env` 和 `deploy/config/config.json`。使用真实 Python 安装路径，或让脚本通过 `py -3` 自动查找：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\native-up.ps1 -InstallStartup
@@ -400,7 +406,7 @@ GitLab API ──列出令牌有权限的项目──▶ 部分 clone / fetch �
 ## 5. 安全要点
 
 - **必须走 HTTPS**（或只在 VPN / 内网中开放）。token 是 Bearer 凭据，明文 HTTP 下可以被嗅探；内网通过 `ELK_HTTP_PUBLISH=8765` 直连时若开启了管理控制台，请同步评估明文风险或用 `ELK_HTTP_ADMIN_UI=0` 关闭 `/admin`。
-- **管理控制台安全边界**：`/admin` 写接口要求请求 `Origin` 精确匹配 `ELK_HTTP_ADMIN_ORIGIN`（或由 `ELK_DOMAIN` 推导的 `https://<ELK_DOMAIN>`，仅回环监听时自动放行回环地址）；非回环监听且未配置时写接口一律 403。置于反向代理后请显式配置 `ELK_HTTP_TRUSTED_PROXIES`（IP/CIDR 逗号分隔），并确保反代覆盖客户端入站 `X-Real-IP` / `X-Forwarded-For` 以保证按真实来源限流。
+- **管理控制台安全边界**：`/admin` 写接口要求请求 `Origin` 精确匹配允许列表：优先读取 `ELK_HTTP_ADMIN_ORIGIN`（或 `http.admin_origin`），其次 `ELK_DOMAIN`（推导 `https://<ELK_DOMAIN>`），未显式配置时按回环监听或 Docker `ELK_HTTP_PUBLISH`（含探测到的宿主机 IP）自动推导；其他未配置的非回环监听写接口一律 403。置于反向代理后请显式配置 `ELK_HTTP_TRUSTED_PROXIES`（IP/CIDR 逗号分隔），并确保反代覆盖客户端入站 `X-Real-IP` / `X-Forwarded-For` 以保证按真实来源限流。
 - 生产环境建议在 Kibana 中**单独建一个只读账号**，并配置 `max_size`。服务端的 `prod` 开关防的是误用，不能代替 ES 侧的权限控制。
 - `.env`、`config/envs.json`、`config/tokens.json` 已加入 `.gitignore`；`.dockerignore` 保证它们不会进入构建上下文，部署包里也不含这些文件。
 - 成员离职时，删除 `ELK_HTTP_TOKENS` 中对应的项并运行 `./docker-up.sh`；用 `tokens.json` 时删除对应的行即可立即生效。

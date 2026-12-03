@@ -2,7 +2,7 @@
 # Docker 一键部署（Linux / macOS）。容器 restart: unless-stopped，Docker 开机自启后服务随之常驻。
 # 在部署目录（build-image.sh 生成的部署包解压处，如 /opt/elk-mcp）运行，不在源码仓库中运行；本脚本不构建镜像。
 #   ./docker-up.sh [up] [--image 镜像] [--load 镜像包.tar.gz] [--tls] [--publish 8765]
-#       首次运行：从模板创建 .env 后退出；在 .env 中填好 ELK 环境、密码等（全部用环境变量配置）再运行
+#       首次：若尚未配置 ELK 环境，会先从模板生成 .env 与 config/config.json 后退出；已提前写好 config/config.json 时自动补默认 .env 并直接启动
 #       之后：载入或拉取镜像 → 用 node 镜像安装 gitnexus（版本没变时跳过）→ 未配置成员 token 时生成管理员 token
 #             写入 .env → 后台启动 → 等待 /healthz。服务器上不需要预装 node / gitnexus
 #       --load 载入 build-image.sh --save 导出的镜像包，并把 ELK_IMAGE 设为其中的镜像
@@ -44,9 +44,10 @@ check_docker() {
   docker info >/dev/null 2>&1 || die "Docker 未运行：sudo systemctl start docker，或启动 Docker Desktop"
 }
 
-# 首次运行创建 .env 与 config/config.json，不启动：模板里没有真实的 ELK 地址和密码
+# 首次运行补齐缺失文件；仅当尚未配置任何 ELK 环境而新生成 config/config.json 时退出等待填写
 init_files() {
   CREATED=""
+  NEED_ELK_CONFIG=""
   if [ ! -f .env ]; then
     (umask 077 && cp .env.example .env)
     CREATED=".env"
@@ -55,7 +56,8 @@ init_files() {
      && [ -z "$(env_get ELK_ENVIRONMENTS)" ] && [ -z "$(env_get ELK_ENVS)" ]; then
     mkdir -p config
     (umask 077 && cp config/config.example.json config/config.json)
-    CREATED="${CREATED:+$CREATED、}config/config.json"
+    CREATED="${CREATED:+${CREATED}、}config/config.json"
+    NEED_ELK_CONFIG=1
   fi
 }
 
@@ -192,11 +194,12 @@ cmd_up() {
   [ -n "$IMAGE" ] && set_env ELK_IMAGE "$IMAGE"
   [ -n "$TLS" ] && set_env COMPOSE_PROFILES tls
   [ -n "$PUBLISH" ] && set_env ELK_HTTP_PUBLISH "$PUBLISH"
-  if [ -n "$CREATED" ]; then
+  if [ -n "$NEED_ELK_CONFIG" ]; then
     echo "已从模板创建：$CREATED"
-    echo "请在 config/config.json 中填写 ELK 环境（及可选预设管理员 admin_users / GitLab 来源），再重新运行本脚本"
+    echo "请在 config/config.json 中填写 ELK 环境（elk.environments），再重新运行本脚本"
     exit 0
   fi
+  [ -z "$CREATED" ] || echo "已按默认模板创建：$CREATED"
   check_elk_config
   ensure_image
   detect_storage
