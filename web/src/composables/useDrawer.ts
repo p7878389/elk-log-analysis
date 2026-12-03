@@ -103,6 +103,10 @@ export function useDrawer() {
     open('change-password', {});
   }
 
+  function openQuickGuideDrawer(): void {
+    open('quick-guide', {});
+  }
+
   return {
     stack: readonly(stack),
     isOpen,
@@ -125,5 +129,6 @@ export function useDrawer() {
     openCloneDrawer,
     openPrepareDrawer,
     openChangePasswordDrawer,
+    openQuickGuideDrawer,
   };
 }

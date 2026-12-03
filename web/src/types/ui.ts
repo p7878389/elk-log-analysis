@@ -37,7 +37,8 @@ export type IconName =
   | 'activity'
   | 'clock'
   | 'shield'
-  | 'zap';
+  | 'zap'
+  | 'help';
 
 export interface SegmentedOption<T extends string = string> {
   value: T;
@@ -150,6 +151,7 @@ export interface DrawerPayloadMap {
     snippet?: TokenSnippet;
   };
   'change-password': Record<string, never>;
+  'quick-guide': Record<string, never>;
   clone: {
     onSubmitted?: () => void;
   };

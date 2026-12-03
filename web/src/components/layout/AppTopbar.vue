@@ -22,7 +22,7 @@ const { user } = useAuth();
 const { currentPage, openOpLog, shellMeta } = useNav();
 const { activeCount, hasActive } = useTasks();
 const { theme, toggleTheme } = useTheme();
-const { openTasksDrawer } = useDrawer();
+const { openTasksDrawer, openQuickGuideDrawer } = useDrawer();
 
 const gitnexusDotTone = computed(() => {
   if (!shellMeta.gitnexusEnabled) return 'muted' as const;
@@ -110,6 +110,18 @@ onBeforeUnmount(() => {
       >
         <StatusDot :tone="hasActive ? 'info' : 'muted'" :pulse="hasActive" />
         <span>{{ hasActive ? `任务中心 (${activeCount})` : '任务中心' }}</span>
+      </button>
+
+      <button
+        id="quick-guide-trigger"
+        type="button"
+        class="btn btn-sm btn-ghost"
+        title="查看控制台使用指南"
+        aria-label="查看控制台使用指南"
+        @click="openQuickGuideDrawer"
+      >
+        <AppIcon name="help" size="sm" />
+        <span>指南</span>
       </button>
 
       <button
