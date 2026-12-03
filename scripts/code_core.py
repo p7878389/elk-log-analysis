@@ -30,6 +30,7 @@ except ImportError:  # Windows
 import elk_core as core
 import gitlab_auth
 import gitnexus_bin
+import unified_config
 
 # 环境名 → 候选分支（逗号分隔，按优先级；多个同时存在时优先 origin/HEAD，其次最近提交）
 DEFAULT_BRANCHES = {"dev": "dev", "test": "beta", "beta": "beta",
@@ -64,12 +65,19 @@ def load_code_config(environ=None):
     ELK_CODE_REFRESH_INTERVAL HTTP 服务定时把已有分支 worktree 推进到远程最新并增量更新索引的间隔秒数（默认 1800，0 关闭）；
     ELK_CODE_GITNEXUS gitnexus 可执行文件或安装目录（不设则自动检测）；ELK_CODE_NODE 运行 gitnexus 的 node。"""
     environ = os.environ if environ is None else environ
+    ucode = unified_config.get_code_section(environ)
     # 分隔符：逗号、换行、系统路径分隔符（Windows 为 ; 以免拆开 C:\ 盘符）
-    roots = [os.path.expanduser(r.strip())
-             for r in re.split(r"[,\n%s]" % re.escape(os.pathsep), environ.get("ELK_CODE_ROOT") or "")
-             if r.strip()]
+    raw_roots = ucode.get("roots")
+    if isinstance(raw_roots, list) and raw_roots:
+        roots = [os.path.expanduser(str(r).strip()) for r in raw_roots if str(r).strip()]
+    elif isinstance(raw_roots, str) and raw_roots.strip():
+        roots = [os.path.expanduser(r.strip()) for r in re.split(r"[,\n%s]" % re.escape(os.pathsep), raw_roots) if r.strip()]
+    else:
+        roots = [os.path.expanduser(r.strip())
+                 for r in re.split(r"[,\n%s]" % re.escape(os.pathsep), environ.get("ELK_CODE_ROOT") or "")
+                 if r.strip()]
     # 仓库同步目录（repo_sync.py）总是参与扫描；未单独指定时同步到第一个代码目录
-    sync_dir = os.path.expanduser(environ.get("ELK_REPO_SYNC_DIR") or "") or (roots[0] if roots else "")
+    sync_dir = os.path.expanduser(str(ucode.get("sync_dir") or "").strip() or environ.get("ELK_REPO_SYNC_DIR") or "") or (roots[0] if roots else "")
     if sync_dir and sync_dir not in roots:
         roots.append(sync_dir)
     if sync_dir:
@@ -77,24 +85,26 @@ def load_code_config(environ=None):
         if os.path.isdir(source_root):
             roots.extend(os.path.join(source_root, n) for n in sorted(os.listdir(source_root))
                          if re.fullmatch(r"[0-9a-f]{32}-[0-9a-f]{12}", n))
-    legacy = core._json(environ.get("ELK_CODE_BRANCHES"), "ELK_CODE_BRANCHES")
+    legacy = ucode.get("branches") if isinstance(ucode.get("branches"), dict) and ucode.get("branches") else core._json(environ.get("ELK_CODE_BRANCHES"), "ELK_CODE_BRANCHES")
     branches = dict(DEFAULT_BRANCHES)
     branches.update(legacy)
+    smap = ucode.get("service_map") if isinstance(ucode.get("service_map"), dict) and ucode.get("service_map") else core._json(environ.get("ELK_CODE_SERVICE_MAP"), "ELK_CODE_SERVICE_MAP")
+    cache_dir = os.path.expanduser(str(ucode.get("cache") or "").strip() or environ.get("ELK_CODE_CACHE") or "~/.cache/elk-log-analysis")
     return {
         "roots": roots,
         "sync_dir": sync_dir,
         "branches": branches,
         "branches_legacy": legacy,
-        "cache": os.path.expanduser(environ.get("ELK_CODE_CACHE") or "~/.cache/elk-log-analysis"),
-        "service_map": core._json(environ.get("ELK_CODE_SERVICE_MAP"), "ELK_CODE_SERVICE_MAP"),
-        "fetch_ttl": int(environ.get("ELK_CODE_FETCH_TTL") or 600),
-        "lease": int(environ.get("ELK_CODE_LEASE") or 1800),
-        "gc_days": float(environ.get("ELK_CODE_GC_DAYS") or 10),
-        "gc_exact_days": float(environ.get("ELK_CODE_GC_EXACT_DAYS") or 3),
-        "auto_index": core._bool(environ.get("ELK_CODE_AUTO_INDEX"), True),
-        "refresh_interval": int(environ.get("ELK_CODE_REFRESH_INTERVAL") or 1800),
-        "gitnexus_spec": environ.get("ELK_CODE_GITNEXUS") or "",
-        "gitnexus_node": environ.get("ELK_CODE_NODE") or "",
+        "cache": cache_dir,
+        "service_map": smap,
+        "fetch_ttl": int(ucode.get("fetch_ttl") if ucode.get("fetch_ttl") not in (None, "") else (environ.get("ELK_CODE_FETCH_TTL") or 600)),
+        "lease": int(ucode.get("lease") if ucode.get("lease") not in (None, "") else (environ.get("ELK_CODE_LEASE") or 1800)),
+        "gc_days": float(ucode.get("gc_days") if ucode.get("gc_days") not in (None, "") else (environ.get("ELK_CODE_GC_DAYS") or 10)),
+        "gc_exact_days": float(ucode.get("gc_exact_days") if ucode.get("gc_exact_days") not in (None, "") else (environ.get("ELK_CODE_GC_EXACT_DAYS") or 3)),
+        "auto_index": core._bool(ucode.get("auto_index"), True) if "auto_index" in ucode and ucode.get("auto_index") is not None else core._bool(environ.get("ELK_CODE_AUTO_INDEX"), True),
+        "refresh_interval": int(ucode.get("refresh_interval") if ucode.get("refresh_interval") not in (None, "") else (environ.get("ELK_CODE_REFRESH_INTERVAL") or 1800)),
+        "gitnexus_spec": str(ucode.get("gitnexus_spec") or "").strip() or environ.get("ELK_CODE_GITNEXUS") or "",
+        "gitnexus_node": str(ucode.get("gitnexus_node") or "").strip() or environ.get("ELK_CODE_NODE") or "",
     }
 
 

@@ -31,6 +31,7 @@ from datetime import datetime
 import code_core as code
 import elk_core as core
 import gitlab_auth
+import unified_config
 
 MANIFEST = ".elk-repo-sync.json"
 _RUN_LOCK = threading.Lock()  # 进程内：定时任务与手动触发不重叠
@@ -38,7 +39,16 @@ _TRIGGER = threading.Event()
 
 
 def _split(v):
+    if isinstance(v, list):
+        return [str(x).strip() for x in v if str(x).strip()]
     return [x.strip() for x in (v or "").split(",") if x.strip()]
+
+
+def _sync_interval(environ):
+    raw = environ.get("ELK_REPO_SYNC_INTERVAL")
+    if raw in (None, ""):
+        raw = unified_config.get_gitlab_section(environ).get("interval")
+    return 21600 if raw in (None, "") else int(raw)
 
 
 def load_sync_config(environ=None):
@@ -48,17 +58,18 @@ def load_sync_config(environ=None):
     if auth is None:
         return None
     ccfg = code.load_code_config(environ)
+    ugit = unified_config.get_gitlab_section(environ) if auth.get("source") == "config.json" else {}
     return {
         "url": auth["url"],
         "auth": auth,
-        "groups": _split(environ.get("ELK_GITLAB_GROUPS")),
-        "exclude": _split(environ.get("ELK_GITLAB_EXCLUDE")),
+        "groups": _split(environ.get("ELK_GITLAB_GROUPS") if environ.get("ELK_GITLAB_GROUPS") is not None else ugit.get("groups")),
+        "exclude": _split(environ.get("ELK_GITLAB_EXCLUDE") if environ.get("ELK_GITLAB_EXCLUDE") is not None else ugit.get("exclude")),
         "dir": ccfg["sync_dir"],
-        "interval": int(environ.get("ELK_REPO_SYNC_INTERVAL") or 21600),
-        "jobs": max(1, int(environ.get("ELK_REPO_SYNC_JOBS") or 4)),
-        "index_envs": _split(environ.get("ELK_REPO_SYNC_INDEX")),
-        "index_repos": _split(environ.get("ELK_REPO_SYNC_INDEX_REPOS")),
-        "index_timeout": int(environ.get("ELK_REPO_SYNC_INDEX_TIMEOUT") or 3600),
+        "interval": _sync_interval(environ),
+        "jobs": max(1, int(environ.get("ELK_REPO_SYNC_JOBS") or ugit.get("jobs") or 4)),
+        "index_envs": _split(environ.get("ELK_REPO_SYNC_INDEX") if environ.get("ELK_REPO_SYNC_INDEX") is not None else ugit.get("index_envs")),
+        "index_repos": _split(environ.get("ELK_REPO_SYNC_INDEX_REPOS") if environ.get("ELK_REPO_SYNC_INDEX_REPOS") is not None else ugit.get("index_repos")),
+        "index_timeout": int(environ.get("ELK_REPO_SYNC_INDEX_TIMEOUT") or ugit.get("index_timeout") or 3600),
         "code": ccfg,
     }
 
@@ -657,7 +668,7 @@ def start_scheduler(scfg, log, first_delay=15):
     _SCHEDULED = True
 
     def loop():
-        interval = int(os.environ.get("ELK_REPO_SYNC_INTERVAL") or 21600)
+        interval = _sync_interval(os.environ)
         _TRIGGER.wait(first_delay if interval > 0 else None)
         while True:
             _TRIGGER.clear()

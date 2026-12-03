@@ -48,22 +48,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import envfile  # noqa: E402
 
 envfile.apply_from_argv()  # 必须在导入 elk_core 之前：其 CONFIG_PATH 在导入时读取 ELK_CONFIG
+import unified_config  # noqa: E402
 import mcp_server as mcp  # noqa: E402
 import admin_api  # noqa: E402
 import admin_users  # noqa: E402
 
-HOST = os.environ.get("ELK_HTTP_HOST", "127.0.0.1")
-PORT = int(os.environ.get("ELK_HTTP_PORT") or 8765)
-PATH = "/" + os.environ.get("ELK_HTTP_PATH", "/mcp").strip("/")
-TOKENS_FILE = os.environ.get("ELK_HTTP_TOKENS_FILE", "")
+_HTTP_SETTINGS = unified_config.get_http_settings() if unified_config.is_enabled() else {}
+HOST = _HTTP_SETTINGS.get("host") or os.environ.get("ELK_HTTP_HOST", "127.0.0.1")
+PORT = int(_HTTP_SETTINGS.get("port") or os.environ.get("ELK_HTTP_PORT") or 8765)
+PATH = _HTTP_SETTINGS.get("path") or ("/" + os.environ.get("ELK_HTTP_PATH", "/mcp").strip("/"))
+TOKENS_FILE = os.environ.get("ELK_HTTP_TOKENS_FILE") or (unified_config.config_path() or "")
 TOKENS_ENV = os.environ.get("ELK_HTTP_TOKENS", "").strip()
-NO_AUTH = os.environ.get("ELK_HTTP_NO_AUTH", "").lower() in ("1", "true", "yes")
-ADMIN_UI = os.environ.get("ELK_HTTP_ADMIN_UI", "1").lower() in ("1", "true", "yes")
-DISABLED = {t.strip() for t in os.environ.get("ELK_HTTP_DISABLED_TOOLS", "").split(",") if t.strip()}
-ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("ELK_HTTP_ALLOWED_ORIGINS", "").split(",") if o.strip()}
-MAX_BODY = int(os.environ.get("ELK_HTTP_MAX_BODY") or 1048576)
-GITNEXUS = os.environ.get("ELK_GITNEXUS_MCP", "").lower() in ("1", "true", "yes")
-GN_PORT = int(os.environ.get("ELK_GITNEXUS_PORT") or 8767)
+NO_AUTH = bool(_HTTP_SETTINGS["no_auth"]) if "no_auth" in _HTTP_SETTINGS else (os.environ.get("ELK_HTTP_NO_AUTH", "").lower() in ("1", "true", "yes"))
+ADMIN_UI = bool(_HTTP_SETTINGS["admin_ui"]) if "admin_ui" in _HTTP_SETTINGS else (os.environ.get("ELK_HTTP_ADMIN_UI", "1").lower() in ("1", "true", "yes"))
+DISABLED = set(_HTTP_SETTINGS["disabled_tools"]) if "disabled_tools" in _HTTP_SETTINGS else {t.strip() for t in os.environ.get("ELK_HTTP_DISABLED_TOOLS", "").split(",") if t.strip()}
+ORIGINS = set(_HTTP_SETTINGS["allowed_origins"]) if "allowed_origins" in _HTTP_SETTINGS else {o.strip().rstrip("/") for o in os.environ.get("ELK_HTTP_ALLOWED_ORIGINS", "").split(",") if o.strip()}
+MAX_BODY = int(_HTTP_SETTINGS.get("max_body") or os.environ.get("ELK_HTTP_MAX_BODY") or 1048576)
+GITNEXUS = bool(_HTTP_SETTINGS["gitnexus_mcp"]) if "gitnexus_mcp" in _HTTP_SETTINGS else (os.environ.get("ELK_GITNEXUS_MCP", "").lower() in ("1", "true", "yes"))
+GN_PORT = int(_HTTP_SETTINGS.get("gitnexus_port") or os.environ.get("ELK_GITNEXUS_PORT") or 8767)
 GN_PREFIX = "/gitnexus"
 GN_TOKEN = secrets.token_urlsafe(32)  # 仅本进程与托管的 gitnexus 之间使用，每次启动随机生成
 # 会改写服务端 worktree / 索引分组的 gitnexus 工具：共享服务上只读，一律拒绝
@@ -102,13 +104,15 @@ class Tokens:
     def _load(self):
         paths = []
         stamps = []
+        ucfg = unified_config.config_path()
         for path in (self.legacy, self.path):
             if not path:
                 continue
             try:
                 st = os.stat(path)
             except FileNotFoundError:
-                if path == self.path and self.static is None and not paths:
+                is_unified = bool(ucfg and os.path.abspath(path) == ucfg)
+                if path == self.path and self.static is None and not paths and not is_unified:
                     raise
                 continue
             paths.append(path)
@@ -660,8 +664,26 @@ def _cli_admin_user(argv):
 
     sub.add_parser("list", help="列出当前已配置的管理员账号")
 
+    hp = sub.add_parser("hash-password", help="生成密码哈希（用于写入 config.json 的 admin_users.password_hash）")
+    hp.add_argument("--password", help="显式指定密码（至少 10 位且包含字母和数字）")
+
     args = parser.parse_args(argv)
     mod = sys.modules[__name__]
+    if args.action == "hash-password":
+        if args.password is not None:
+            pwd = args.password
+        else:
+            if not sys.stdin.isatty():
+                sys.exit("非交互终端请指定 --password <密码>")
+            pwd = getpass.getpass("请输入管理员密码（至少 10 位，包含字母和数字）: ")
+            confirm = getpass.getpass("请再次输入密码: ")
+            if pwd != confirm:
+                sys.exit("两次输入的密码不一致")
+        policy_err = admin_users.validate_password_policy(pwd)
+        if policy_err:
+            sys.exit("密码不符合强度要求: %s" % policy_err)
+        print(admin_users.hash_password(pwd))
+        return
     if args.action == "list":
         try:
             users = admin_users.list_users(http_mod=mod)
@@ -734,15 +756,24 @@ def main():
         return gen_token(sys.argv[2])
     if len(sys.argv) >= 2 and sys.argv[1] == "admin-user":
         return _cli_admin_user(sys.argv[2:])
+    if unified_config.is_enabled():
+        try:
+            if unified_config.ensure_migrated():
+                log("已从旧配置迁移并生成统一配置文件: %s" % unified_config.config_path())
+        except (ValueError, OSError) as exc:
+            sys.exit("读取或迁移统一配置文件失败: %s" % exc)
     if ADMIN_UI:
         try:
             bootstrapped = admin_users.ensure_bootstrap(sys.modules[__name__])
         except (ValueError, OSError) as exc:
             sys.exit("初始化管理控制台管理员账号失败: %s" % exc)
         if bootstrapped:
-            log("已从环境变量初始化管理控制台管理员账号: %s" % bootstrapped)
+            log("已初始化管理控制台管理员账号: %s" % bootstrapped)
+        setup_tok = admin_users.ensure_setup_token(sys.modules[__name__])
+        if setup_tok:
+            log("首次使用管理控制台初始化令牌（一次性有效，初始化后自动作废）：%s" % setup_tok)
     if not NO_AUTH and not TOKENS:
-        sys.exit("未配置 ELK_HTTP_TOKENS 或 ELK_HTTP_TOKENS_FILE。团队共享必须启用 token 鉴权；"
+        sys.exit("未配置 ELK_CONFIG_FILE、ELK_HTTP_TOKENS 或 ELK_HTTP_TOKENS_FILE。团队共享必须启用 token 鉴权；"
                  "若前面已有反向代理做鉴权，可设置 ELK_HTTP_NO_AUTH=1。")
     if TOKENS and TOKENS_ENV:
         try:
@@ -752,10 +783,12 @@ def main():
     if TOKENS:
         TOKENS._load()  # 启动时校验并加载一次，文件有误时直接报错退出
         if not TOKENS.items:
-            log("警告：tokens 文件中没有可用成员，所有请求都会被拒绝")
+            log("警告：当前尚无可用成员 token（请先在管理控制台添加成员）")
     srv = HTTPServer((HOST, PORT), Handler)
     scheme = "http"
-    cert, key = os.environ.get("ELK_HTTP_CERT"), os.environ.get("ELK_HTTP_KEY")
+    http_cfg = unified_config.get_http_settings() if unified_config.is_enabled() else {}
+    cert = http_cfg.get("cert") or os.environ.get("ELK_HTTP_CERT")
+    key = http_cfg.get("key") or os.environ.get("ELK_HTTP_KEY")
     if cert:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key or None)

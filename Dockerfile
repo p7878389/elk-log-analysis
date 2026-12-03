@@ -24,8 +24,7 @@ ENV TZ=Asia/Shanghai \
     PYTHONDONTWRITEBYTECODE=1 \
     ELK_HTTP_HOST=0.0.0.0 \
     ELK_HTTP_PORT=8765 \
-    ELK_CONFIG=/config/envs.json \
-    ELK_HTTP_TOKENS_FILE=/data/tokens.json \
+    ELK_CONFIG_FILE=/config/config.json \
     ELK_CODE_CACHE=/data/cache \
     ELK_CODE_ROOT=/repos \
     GITNEXUS_HOME=/data/gitnexus
@@ -33,7 +32,7 @@ WORKDIR /app
 EXPOSE 8765
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD ["python", "-c", "import os,ssl,urllib.request;c=os.environ.get('ELK_HTTP_CERT');u='%s://127.0.0.1:%s/healthz'%('https' if c else 'http',os.environ['ELK_HTTP_PORT']);urllib.request.urlopen(u,timeout=3,context=ssl._create_unverified_context() if c else None)"]
+  CMD ["python", "/app/scripts/http_health.py"]
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python", "/app/scripts/mcp_http.py"]
 

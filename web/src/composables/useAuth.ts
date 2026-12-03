@@ -3,6 +3,7 @@ import {
   ApiError,
   authLogin,
   authLogout,
+  authSetup,
   changeAdminPassword,
   formatApiError,
   getAuthStatus,
@@ -57,6 +58,9 @@ export function useAuth() {
   const authConfigured = computed<boolean>(
     () => authStatus.value?.configured ?? true,
   );
+  const setupRequired = computed<boolean>(
+    () => authStatus.value?.setup_required ?? !authConfigured.value,
+  );
   const sessionTtlSec = computed<number>(
     () => me.value?.session_ttl_sec ?? authStatus.value?.session_ttl_sec ?? 28800,
   );
@@ -68,12 +72,16 @@ export function useAuth() {
   const gitnexusEnabled = computed<boolean>(() =>
     Boolean(me.value?.gitnexus_enabled),
   );
-  const writeEnabled = computed<boolean>(() => me.value?.write_enabled ?? false);
+  const writeEnabled = computed<boolean>(
+    () => me.value?.write_enabled ?? authStatus.value?.write_enabled ?? false,
+  );
   const writeOriginSource = computed<WriteOriginSource>(
     () => me.value?.write_origin_source ?? 'unconfigured',
   );
   const writeOrigins = computed<string[]>(() => me.value?.write_origins ?? []);
-  const writeHint = computed<string>(() => me.value?.write_hint ?? '');
+  const writeHint = computed<string>(
+    () => me.value?.write_hint ?? authStatus.value?.write_hint ?? '',
+  );
   const tokensStorage = computed<TokensStorageInfo>(
     () =>
       me.value?.tokens_storage ?? {
@@ -113,6 +121,49 @@ export function useAuth() {
       return false;
     } finally {
       checking.value = false;
+    }
+  }
+
+  async function setupAdmin(
+    setupToken: string,
+    rawUsername: string,
+    password: string,
+  ): Promise<MeResponse> {
+    const token = setupToken.trim();
+    const username = rawUsername.trim();
+    if (!token || !username || !password) {
+      const msg = '请填写 Setup Token、管理员账号与密码';
+      authError.value = msg;
+      throw new Error(msg);
+    }
+    submitting.value = true;
+    authError.value = null;
+    try {
+      const info = await authSetup({
+        setup_token: token,
+        username,
+        password,
+      });
+      me.value = info;
+      authenticated.value = true;
+      sessionExpiredReason.value = null;
+      pendingCurrentPassword.value = '';
+      if (authStatus.value) {
+        authStatus.value = {
+          ...authStatus.value,
+          configured: true,
+          setup_required: false,
+        };
+      }
+      return info;
+    } catch (err) {
+      const msg = formatApiError(err, '初始化管理员账号失败，请重试');
+      authError.value = msg;
+      authenticated.value = false;
+      me.value = null;
+      throw err;
+    } finally {
+      submitting.value = false;
     }
   }
 
@@ -197,6 +248,7 @@ export function useAuth() {
     user,
     serverVersion,
     authConfigured,
+    setupRequired,
     sessionTtlSec,
     authMode,
     mustChangePassword,
@@ -214,6 +266,7 @@ export function useAuth() {
     init,
     restoreSession: init,
     fetchAuthStatus,
+    setupAdmin,
     login,
     changePassword,
     refreshMe,

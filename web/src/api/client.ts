@@ -32,6 +32,7 @@ import type {
   PatchTokenRequest,
   PrepareCodeRequest,
   RebuildIndexRequest,
+  SetupRequest,
   StorageSnapshot,
   TasksListResponse,
   TokenMutationResponse,
@@ -232,6 +233,15 @@ export function formatApiError(err: unknown, fallback = '操作失败'): string 
 // GET /api/admin/auth/status
 export function getAuthStatus(): Promise<AuthStatusResponse> {
   return adminFetch<AuthStatusResponse>('/auth/status', {
+    skipUnauthorizedHook: true,
+  });
+}
+
+// POST /api/admin/auth/setup
+export function authSetup(req: SetupRequest): Promise<MeResponse> {
+  return adminFetch<MeResponse>('/auth/setup', {
+    method: 'POST',
+    body: req,
     skipUnauthorizedHook: true,
   });
 }

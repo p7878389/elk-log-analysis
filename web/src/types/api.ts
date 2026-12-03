@@ -28,7 +28,18 @@ export type AuthMode = 'session' | 'bearer';
 export interface AuthStatusResponse {
   server_version: string;
   configured: boolean;
+  setup_required?: boolean;
   session_ttl_sec: number;
+  write_enabled?: boolean;
+  write_hint?: string;
+  config_storage?: TokensStorageInfo;
+}
+
+/* POST /api/admin/auth/setup */
+export interface SetupRequest {
+  setup_token: string;
+  username: string;
+  password: string;
 }
 
 /* POST /api/admin/auth/login */

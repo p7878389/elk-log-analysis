@@ -134,6 +134,14 @@ class SnapshotManager:
 SNAPSHOTS = SnapshotManager()
 
 
+def _unified_cert():
+    try:
+        import unified_config
+        return bool(unified_config.is_enabled() and unified_config.get_http_settings().get("cert"))
+    except ImportError:
+        return False
+
+
 def _lightweight_server_info(http_mod, server_port=None):
     started_at = getattr(http_mod, "STARTED_AT", time.time())
     try:
@@ -155,7 +163,7 @@ def _lightweight_server_info(http_mod, server_port=None):
             "pid": os.getpid(),
             "host": http_mod.HOST,
             "port": server_port or http_mod.PORT,
-            "scheme": "https" if os.environ.get("ELK_HTTP_CERT") else "http",
+            "scheme": "https" if (os.environ.get("ELK_HTTP_CERT") or _unified_cert()) else "http",
             "uptime_sec": max(0, int(time.time() - started_at)),
             "started_at": datetime.fromtimestamp(started_at).strftime("%Y-%m-%d %H:%M:%S"),
             "code_mtime": code_mtime_str,

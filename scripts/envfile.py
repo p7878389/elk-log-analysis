@@ -2,7 +2,7 @@
 import os
 import sys
 
-PATH_KEYS = ("ELK_CONFIG", "ELK_HTTP_TOKENS_FILE", "ELK_HTTP_CERT", "ELK_HTTP_KEY", "ELK_CODE_CACHE",
+PATH_KEYS = ("ELK_CONFIG", "ELK_CONFIG_FILE", "ELK_HTTP_TOKENS_FILE", "ELK_HTTP_CERT", "ELK_HTTP_KEY", "ELK_CODE_CACHE",
              "ELK_CODE_ROOT", "ELK_REPO_SYNC_DIR", "ELK_GITLAB_CA_CERT", "ELK_GITLAB_SSH_KEY",
              "ELK_GITLAB_TOKEN_FILE", "ELK_GITLAB_PASSWORD_FILE", "ELK_GITLAB_CLIENT_SECRET_FILE")
 
@@ -24,7 +24,13 @@ def load_env_file(path):
 
 
 def apply_from_argv():
-    """处理命令行中的 --env-file <路径>（并从 sys.argv 移除），或环境变量 ELK_HTTP_ENV_FILE。"""
+    """处理命令行中的 --env-file <路径> 与 --config <路径>（并从 sys.argv 移除），或环境变量 ELK_HTTP_ENV_FILE。"""
+    if "--config" in sys.argv:
+        i = sys.argv.index("--config")
+        if i + 1 >= len(sys.argv):
+            sys.exit("用法: --config <config.json 路径>")
+        os.environ["ELK_CONFIG_FILE"] = os.path.abspath(os.path.expanduser(sys.argv[i + 1]))
+        del sys.argv[i:i + 2]
     if "--env-file" in sys.argv:
         i = sys.argv.index("--env-file")
         if i + 1 >= len(sys.argv):

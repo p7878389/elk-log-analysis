@@ -10,6 +10,7 @@ import uuid
 
 import code_core as code
 import repo_sync
+import unified_config
 
 
 def _path():
@@ -17,6 +18,10 @@ def _path():
 
 
 def _rows():
+    if unified_config.is_enabled():
+        rows = unified_config.get_gitlab_sources()
+        if rows or unified_config.exists():
+            return rows
     try:
         return json.loads(_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -76,6 +81,9 @@ def remove(key):
 
 
 def _store(rows):
+    if unified_config.is_enabled():
+        unified_config.save_gitlab_sources(rows)
+        return
     path = _path()
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
         try:

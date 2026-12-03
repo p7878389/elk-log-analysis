@@ -23,14 +23,15 @@
 
 1. 打开页面，使用**系统管理员用户名 + 密码**登录（服务端签发 `HttpOnly` + `SameSite=Strict` Session Cookie，退出或修改密码立即吊销旧会话）。AI 客户端继续通过个人 Bearer Token 访问 `/mcp` 与 `/gitnexus/mcp`，自动化脚本仍可使用具名 `admin: true` Bearer Token 调用 `/api/admin/*`；健康检查使用 `/healthz`。
 2. **首次初始化与密码重置**：
-   - 方式 A（自动生成）：运行 `./docker-up.sh`（或 `docker-up.ps1`）且未配置 `ELK_ADMIN_PASSWORD` / `ELK_ADMIN_PASSWORD_HASH`、`/data/admin_users.json` 尚不存在时，脚本自动为 `admin` 生成一次性 16 位初始密码并在终端打印，首次登录后强制引导修改密码。
-   - 方式 B（环境变量引导）：在 `.env` 设置 `ELK_ADMIN_USERNAME`（默认 `admin`）与 `ELK_ADMIN_PASSWORD`（或推荐 `ELK_ADMIN_PASSWORD_HASH`），仅在 `/data/admin_users.json` 不存在时自动落盘初始化。
+   - 方式 A（网页首次初始化，推荐）：未在 `config/config.json` 预设管理员时，服务启动会自动生成一次性 `Setup Token` 并打印到服务日志（`docker compose logs elk-mcp`）。首次访问 `/admin/` 页面即可输入 `Setup Token` 与管理员账号密码完成初始化并自动登录，结果直接写回 `config/config.json`。
+   - 方式 B（配置文件集中预配置）：在 `config/config.json` 的 `admin_users` 数组中预先写入 `username` 与 `password_hash`（可通过 `python3 scripts/mcp_http.py admin-user hash-password` 生成；若写入临时明文 `password`，服务加载时会自动转存为 `password_hash` 并清除明文）。
+   - 方式 C（环境变量引导）：在 `.env` 设置 `ELK_ADMIN_USERNAME` 与 `ELK_ADMIN_PASSWORD` / `ELK_ADMIN_PASSWORD_HASH`，仅在尚无管理员账号时自动写入统一配置。
    - 忘记密码或需运维重置，在部署目录执行：
      ```bash
      docker compose exec elk-mcp python /app/scripts/mcp_http.py admin-user reset-password admin
      ```
-     非交互环境可附加 `--generate --must-change` 或 `--password <新密码>`；查看账号列表可执行 `admin-user list`。
-3. 管理写操作（包括修改密码与成员维护）需要浏览器的实际 Origin。例如上述 SSH 转发可设 `ELK_HTTP_ADMIN_ORIGIN=http://127.0.0.1:18765`，域名反代可设 `ELK_HTTP_ADMIN_ORIGIN=https://<实际域名>`。填写协议、主机及非默认端口，省略 `/admin/`。更新部署目录的 `.env` 后重新运行启动脚本。
+     非交互环境可附加 `--generate --must-change` 或 `--password <新密码>`；查看账号列表可执行 `admin-user list`，计算哈希可执行 `admin-user hash-password`。
+3. 管理写操作（包括首次页面初始化、修改密码与成员维护）需要浏览器的实际 Origin。例如上述 SSH 转发可设 `config/config.json` 的 `http.admin_origin` 为 `http://127.0.0.1:18765`（或在 `.env` 设 `ELK_HTTP_ADMIN_ORIGIN=http://127.0.0.1:18765`），域名反代可设 `https://<实际域名>`，省略 `/admin/`。
 
 **旧 token 能否继续用？** 可以，条件是服务仍能加载同一 SHA-256 成员记录，且记录处于启用状态。升级前保留 `.env` 中的 `ELK_HTTP_TOKENS`、挂载的 `config/tokens.json` 和原 `/data` 卷中的 `tokens.json`。默认 Docker 配置会合并这三个来源；自定义 `ELK_HTTP_TOKENS_FILE` 时核对实际路径与挂载。普通成员原有 MCP 权限继续有效；脚本直调 `/api/admin/*` 仍支持具名 `admin: true` Bearer Token。调整权限时修改原条目，避免同一摘要在多个来源重复。
 
@@ -69,21 +70,23 @@ deploy/build-image.sh --image registry.example.com/ops/elk-mcp --push   # 推送
 - 产物都在 `dist/`：部署包 `elk-mcp-deploy-<标签>.tar.gz`（docker-compose.yml、`.env.example`、config 模板、Caddyfile、启动脚本，**不含**任何凭据），`--save` 时另有镜像包 `elk-mcp-image-<标签>.tar.gz`。部署包里的 `.env.example` 已预填本次的 `ELK_IMAGE`。
 - 只改 `scripts/` 时会复用已缓存的依赖层（apt），无需重新安装系统软件包。
 
-**② 服务器上部署**：把部署包（和镜像包）拷到服务器，解压到部署目录。部署包只有模板，覆盖解压不会冲掉已有的 `.env` 和 `config/*.json`。所有配置都写在部署目录的 `.env` 里（环境变量），见下方「配置」。
+**② 服务器上部署**：把部署包（和镜像包）拷到服务器，解压到部署目录。部署包只有模板，覆盖解压不会冲掉已有的 `.env` 和 `config/*.json`。镜像/端口/卷映射在 `.env` 中设置，应用配置统一集中在 `config/config.json`（见下方「配置」）。
 
 ```bash
 sudo tar -xzf elk-mcp-deploy-<标签>.tar.gz -C /opt && cd /opt/elk-mcp
-sudo ./docker-up.sh --load /tmp/elk-mcp-image-<标签>.tar.gz   # 首次：载入镜像，创建 .env 后退出
-sudo ./docker-up.sh                                            # 填好后：生成管理员 token、启动、等待就绪
+sudo ./docker-up.sh --load /tmp/elk-mcp-image-<标签>.tar.gz   # 首次：载入镜像，创建 .env 与 config/config.json 后退出
+sudo ./docker-up.sh                                            # 填好后：启动、等待就绪（未预设管理员时打印 Setup Token）
 sudo ./docker-up.sh --image registry.example.com/ops/elk-mcp:<哈希>   # 用镜像仓库时改用 --image
 sudo ./docker-up.sh status                                    # 查看状态；另可单独执行 logs 或 down
 ```
 
-一键脚本第一次运行会从模板创建 `.env` 然后退出，填好后再运行：检查 ELK 环境已配置，镜像不在本机时从镜像仓库拉取，安装 gitnexus（见下方，版本没变时跳过）并在容器内校验，还没有成员 token 时生成一个管理员 token（只显示这一次，sha256 写入 `.env` 的 `ELK_HTTP_TOKENS`），后台启动并等待 `/healthz` 就绪。`--load` 会把 `ELK_IMAGE` 设为镜像包里的镜像；`--image`、`--tls`（同时启动 Caddy）、`--publish 8765`（内网直连）会写进 `.env`（`ELK_IMAGE`、`COMPOSE_PROFILES`、`ELK_HTTP_PUBLISH`），以后直接 `docker compose up -d` 也沿用同样的设置。
+一键脚本第一次运行会从模板创建 `.env` 与 `config/config.json` 然后退出，填好后再运行：检查 ELK 环境已配置，镜像不在本机时从镜像仓库拉取，安装 gitnexus（见下方，版本没变时跳过）并在容器内校验，后台启动并等待 `/healthz` 就绪。若未预设管理员账号，脚本会提示用启动日志中的一次性 `Setup Token` 在 `/admin/` 页面完成初始化并自动登录。`--load` 会把 `ELK_IMAGE` 设为镜像包里的镜像；`--image`、`--tls`（同时启动 Caddy）、`--publish 8765`（内网直连）会写进 `.env`（`ELK_IMAGE`、`COMPOSE_PROFILES`、`ELK_HTTP_PUBLISH`），以后直接 `docker compose up -d` 也沿用同样的设置。
 
 Windows（Docker Desktop）在部署目录用 PowerShell 运行 `docker-up.ps1`，参数为 `-Image`、`-Load`、`-Tls`、`-Publish`。
 
-**配置**：elk-mcp 容器的参数全部来自部署目录的 `.env`（compose 以 `env_file` 传入容器），完整写法见 `.env.example`。修改后运行 `./docker-up.sh`（或 `docker compose up -d`）重建容器生效。
+使用一键脚本时，端口映射会读取 `config.json` 的 `http.port`。直接运行 `docker compose up` 且改过容器端口时，请将部署目录 `.env` 中的 `ELK_HTTP_PORT` 设为相同值。使用 Caddy 终止 TLS 时，后端保持 HTTP。
+
+**配置**：容器层参数（镜像、端口、存储目录、Caddy 域名等）放在 `.env`；应用业务配置（ELK 环境、系统管理员 `admin_users`、成员 `tokens` 与加密密钥、GitLab 来源 `gitlab`、HTTP 选项 `http`、源码索引 `code`）统一集中在 `config/config.json`（模板见 `config/config.example.json`），支持热更新与管理台直接写回。兼容旧版通过 `.env` 或独立 `envs.json`/`tokens.json` 升级时，首次启动会自动迁移生成 `config/config.json`。
 
 | 配置 | 环境变量 | 说明 |
 |---|---|---|
