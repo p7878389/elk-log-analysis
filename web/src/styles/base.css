@@ -2324,6 +2324,20 @@ tbody tr.row-highlight {
   font-size: 26px;
 }
 
+.clipboard-copy-proxy {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  font-size: 16px;
+}
+
 /* Responsive */
 @media (max-width: 1120px) {
   .wizard-grid { grid-template-columns: minmax(0, 1fr); }
