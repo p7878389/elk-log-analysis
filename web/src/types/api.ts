@@ -649,6 +649,107 @@ export interface ElkEnvInfo {
   production: boolean;
 }
 
+export type ElkEnvMode = 'es' | 'kibana';
+export type ElkEnvAuthType = 'none' | 'basic' | 'apikey';
+export type ElkSecretKind = 'inline' | 'env' | 'keychain' | 'missing' | 'none';
+
+export interface ElkEnvConfigItem {
+  name: string;
+  url: string;
+  mode: ElkEnvMode;
+  index: string;
+  tier: string;
+  aliases: string[];
+  production: boolean;
+  disabled: boolean;
+  is_default: boolean;
+  auth_type: ElkEnvAuthType;
+  username: string;
+  has_secret: boolean;
+  secret_kind: ElkSecretKind;
+  secret_ref: string;
+  branch: string;
+  align: string;
+  verify_ssl: boolean;
+  ca_cert: string;
+  kibana_space: string;
+  kibana_api: string;
+  proxy: string;
+  timeout: number | null;
+  max_size: number | null;
+  mask: boolean | null;
+  auto_index: boolean | null;
+  columns: string[];
+  follow_keys: string[];
+  related: 'auto' | 'off' | Record<string, string>;
+  indices: Record<string, string>;
+  fields: Record<string, string>;
+  service_map: Record<string, string>;
+  editable: boolean;
+}
+
+export interface ElkEnvsConfigResponse {
+  source: 'unified' | 'file' | 'env' | 'ccswitch';
+  source_label: string;
+  writable: boolean;
+  path: string;
+  reason: string;
+  default_env: string;
+  items: ElkEnvConfigItem[];
+}
+
+export interface ElkEnvSaveRequest {
+  name?: string;
+  url?: string;
+  mode?: ElkEnvMode;
+  index?: string;
+  tier?: string;
+  aliases?: string[];
+  production?: boolean;
+  disabled?: boolean;
+  is_default?: boolean;
+  auth_type?: ElkEnvAuthType;
+  username?: string;
+  password?: string;
+  api_key?: string;
+  clear_secret?: boolean;
+  branch?: string;
+  align?: string;
+  verify_ssl?: boolean;
+  ca_cert?: string;
+  kibana_space?: string;
+  kibana_api?: string;
+  proxy?: string;
+  timeout?: number | null;
+  max_size?: number | null;
+  mask?: boolean | null;
+  auto_index?: boolean | null;
+  columns?: string[];
+  follow_keys?: string[];
+  related?: 'auto' | 'off' | Record<string, string>;
+  indices?: Record<string, string>;
+  fields?: Record<string, string>;
+  service_map?: Record<string, string>;
+}
+
+export interface ElkEnvMutationResponse {
+  applied: boolean;
+  item: ElkEnvConfigItem | null;
+  default_env: string;
+}
+
+export interface ElkEnvDeleteResponse {
+  name: string;
+  deleted: boolean;
+  default_env: string;
+}
+
+export interface ElkEnvTestResponse {
+  ok: boolean;
+  ms: number;
+  detail: string;
+}
+
 export interface ElkEnvsToolResult {
   environments: ElkEnvInfo[];
   default: string;

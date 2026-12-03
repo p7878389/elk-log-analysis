@@ -1,5 +1,5 @@
 import { computed, readonly, ref } from 'vue';
-import type { CallItem, GitLabSourceItem, TokenMember } from '@/types/api';
+import type { CallItem, ElkEnvConfigItem, GitLabSourceItem, TokenMember } from '@/types/api';
 import type { DrawerEntry, DrawerPayloadMap, DrawerType } from '@/types/ui';
 
 const stack = ref<DrawerEntry[]>([]);
@@ -80,6 +80,13 @@ export function useDrawer() {
     open('gitlab-source', { source: source ?? null, onSaved });
   }
 
+  function openEnvFormDrawer(
+    env?: ElkEnvConfigItem | null,
+    onSaved?: () => void,
+  ): void {
+    open('env-form', { env: env ?? null, onSaved });
+  }
+
   function openTokenRevealDrawer(payload: DrawerPayloadMap['token-reveal']): void {
     replace('token-reveal', payload);
   }
@@ -113,6 +120,7 @@ export function useDrawer() {
     openMemberFormDrawer,
     openMemberTokenDrawer,
     openGitLabSourceDrawer,
+    openEnvFormDrawer,
     openTokenRevealDrawer,
     openCloneDrawer,
     openPrepareDrawer,

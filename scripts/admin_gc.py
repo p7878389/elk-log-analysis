@@ -7,6 +7,7 @@ import time
 import uuid
 
 import admin_audit
+import admin_overview
 from admin_storage import directory_version
 import code_core as code
 from admin_members import RequestError
@@ -111,6 +112,8 @@ def confirmed(actor, data):
                 result["skipped"].append({"name":entry, "reason":"目录已消失"})
             except Exception as exc:
                 result["failed"].append({"name":entry,"reason":str(exc)})
+        if result["deleted"]:
+            admin_overview.SNAPSHOTS.remove_worktrees(result["deleted"])
         return result
     return [key, names], execute
 
@@ -148,4 +151,5 @@ def remove_one(actor, data):
         admin_audit.write_admin_audit(actor, "storage.delete", target_label, False, detail=str(exc), fail_closed=False)
         raise
     warning = admin_audit.write_admin_audit(actor, "storage.delete", name, True, fail_closed=False)
+    admin_overview.SNAPSHOTS.remove_worktrees([name])
     return {"name": name, "deleted": True, "audit_warning": warning}

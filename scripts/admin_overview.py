@@ -70,13 +70,14 @@ class SnapshotManager:
 
     def __init__(self):
         self._lock = threading.Lock()
+        self._gen = 0
         self._slots = {
             "storage": {"ttl": 300, "fn": _collect_storage_snapshot},
             "calls_24h": {"ttl": 30, "fn": _collect_calls_24h_snapshot},
             "elk_connectivity": {"ttl": 300, "fn": _collect_elk_connectivity_snapshot},
         }
         for s in self._slots.values():
-            s.update(data=None, collected_at=None, collected_ts=0.0, error=None, error_at=None, refreshing=False)
+            s.update(data=None, collected_at=None, collected_ts=0.0, error=None, error_at=None, refreshing=False, pending=False)
 
     def get(self, key, trigger_refresh=True, force=False):
         with self._lock:
@@ -85,9 +86,13 @@ class SnapshotManager:
             age = (now - slot["collected_ts"]) if slot["collected_ts"] else None
             expired = (age is None) or (age > slot["ttl"])
             need_refresh = (force or expired) and trigger_refresh
-            if need_refresh and not slot["refreshing"]:
-                slot["refreshing"] = True
-                threading.Thread(target=self._run, args=(key,), name="admin-snap-" + key, daemon=True).start()
+            if need_refresh:
+                if not slot["refreshing"]:
+                    slot["refreshing"] = True
+                    slot["pending"] = False
+                    threading.Thread(target=self._run, args=(key, self._gen), name="admin-snap-" + key, daemon=True).start()
+                elif force:
+                    slot["pending"] = True
             if slot["data"] is None:
                 status = "error" if slot["error"] else "unprobed"
             elif slot["error"] and (slot["error_at"] or 0) > slot["collected_ts"]:
@@ -105,30 +110,85 @@ class SnapshotManager:
                 "data": slot["data"],
             }
 
-    def _run(self, key):
-        fn = self._slots[key]["fn"]
-        try:
-            data = fn()
-            ts = time.time()
+    def _run(self, key, gen):
+        while True:
             with self._lock:
-                slot = self._slots[key]
-                slot["data"] = data
-                slot["collected_ts"] = ts
-                slot["collected_at"] = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+                if gen != self._gen:
+                    return
+                fn = self._slots[key]["fn"]
+            try:
+                data = fn()
+                ts = time.time()
+                with self._lock:
+                    if gen != self._gen:
+                        return
+                    slot = self._slots[key]
+                    slot["data"] = data
+                    slot["collected_ts"] = ts
+                    slot["collected_at"] = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+                    slot["error"] = None
+                    slot["error_at"] = None
+                    if slot.get("pending"):
+                        slot["pending"] = False
+                        continue
+                    slot["refreshing"] = False
+                    return
+            except Exception as e:  # noqa: BLE001
+                with self._lock:
+                    if gen != self._gen:
+                        return
+                    slot = self._slots[key]
+                    slot["error"] = diag._mask_text(str(e))[:240]
+                    slot["error_at"] = time.time()
+                    if slot.get("pending"):
+                        slot["pending"] = False
+                        continue
+                    slot["refreshing"] = False
+                    return
+
+    def invalidate(self, key):
+        with self._lock:
+            slot = self._slots[key]
+            slot["collected_ts"] = 0.0
+            if key == "elk_connectivity":
+                slot["data"] = None
+                slot["collected_at"] = None
                 slot["error"] = None
                 slot["error_at"] = None
-                slot["refreshing"] = False
-        except Exception as e:  # noqa: BLE001
-            with self._lock:
-                slot = self._slots[key]
-                slot["error"] = diag._mask_text(str(e))[:240]
-                slot["error_at"] = time.time()
-                slot["refreshing"] = False
+            if slot["refreshing"]:
+                slot["pending"] = True
+
+    def remove_worktrees(self, names):
+        if not names:
+            return
+        name_set = set(names)
+        with self._lock:
+            slot = self._slots["storage"]
+            data = slot.get("data")
+            if isinstance(data, dict) and isinstance(data.get("worktrees"), list):
+                kept = [w for w in data["worktrees"] if w.get("name") not in name_set]
+                if len(kept) != len(data["worktrees"]):
+                    new_data = dict(data)
+                    new_data["worktrees"] = kept
+                    new_data["worktrees_bytes"] = sum(w.get("size", 0) for w in kept)
+                    new_data["worktrees_code_bytes"] = sum(w.get("source_bytes", 0) for w in kept)
+                    new_data["worktrees_index_bytes"] = sum(w.get("index_bytes", 0) for w in kept)
+                    counts = dict.fromkeys(("fresh", "stale", "building", "failed", "missing", "residue"), 0)
+                    for w in kept:
+                        st = w.get("state")
+                        counts[st] = counts.get(st, 0) + 1
+                    counts["total"] = len(kept)
+                    new_data["worktree_counts"] = counts
+                    slot["data"] = new_data
+            slot["collected_ts"] = 0.0
+            if slot["refreshing"]:
+                slot["pending"] = True
 
     def reset(self):
         with self._lock:
+            self._gen += 1
             for s in self._slots.values():
-                s.update(data=None, collected_at=None, collected_ts=0.0, error=None, error_at=None, refreshing=False)
+                s.update(data=None, collected_at=None, collected_ts=0.0, error=None, error_at=None, refreshing=False, pending=False)
 
 
 SNAPSHOTS = SnapshotManager()

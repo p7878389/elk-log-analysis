@@ -6,6 +6,7 @@ import time
 import urllib.parse
 
 import admin_code_jobs
+import admin_elk
 import admin_workbench
 import admin_audit
 import admin_gc
@@ -106,6 +107,16 @@ def dispatch(http, user, bearer, method, path, body):
                 return 200, admin_gc.preview(actor,data)
             target, run = admin_gc.confirmed(actor,data)
             return 202, admin_tasks.submit("gc",target,actor,run)
+        if path == "/elk/envs" and method == "GET":
+            return 200, admin_elk.listing()
+        if path == "/elk/envs" and method == "POST":
+            return 200, admin_elk.create_env(user, data)
+        if path == "/elk/envs/test" and method == "POST":
+            return 200, admin_elk.test_env(user, data)
+        if path.startswith("/elk/envs/") and method == "PATCH":
+            return 200, admin_elk.update_env(user, urllib.parse.unquote(path[10:]), data)
+        if path.startswith("/elk/envs/") and method == "DELETE":
+            return 200, admin_elk.delete_env(user, urllib.parse.unquote(path[10:]))
         if path in ("/gitlab/sources", "/gitlab/sources/test"):
             if not user.get("code") or "code_repos" in http.DISABLED:
                 raise RequestError(403, "当前账号或服务未启用源码权限")
@@ -160,7 +171,7 @@ def dispatch(http, user, bearer, method, path, body):
         raise RequestError(405,"不支持该操作")
     except RequestError as exc:
         warning = None
-        if method != "GET" and path != "/tool" and not path.startswith("/tokens") and path != "/storage/worktree":
+        if method != "GET" and path != "/tool" and not path.startswith(("/tokens", "/elk/envs")) and path != "/storage/worktree":
             warning = admin_audit.write_admin_audit(actor,path,path,False,str(exc),fail_closed=False)
         return exc.status, {"error":str(exc), "audit_warning":warning}
     except admin_audit.AuditWriteError:

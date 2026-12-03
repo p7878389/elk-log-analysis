@@ -209,16 +209,21 @@ def _list_val(value):
 
 
 def get_elk_section(environ=None):
-    """若 config.json 中配置了有效的 ELK 环境，返回供 elk_core 使用的对象，否则返回 None。"""
+    """若 config.json 中配置了有效的 ELK 环境（或已启用页面托管），返回供 elk_core 使用的对象，否则返回 None。"""
     if not exists(environ=environ):
         return None
     elk = load(environ=environ).get("elk") or {}
     envs = elk.get("environments")
-    if isinstance(envs, list) and envs:
-        return elk
-    if isinstance(envs, dict) and envs:
+    if isinstance(envs, (list, dict)) and (envs or elk.get("managed") is True):
         return elk
     return None
+
+
+def save_elk_section(elk_doc, environ=None):
+    """原子保存统一配置文件中的 elk 配置段。"""
+    def _mutate(doc):
+        doc["elk"] = dict(elk_doc)
+    update(_mutate, environ=environ)
 
 
 def get_http_settings(environ=None):

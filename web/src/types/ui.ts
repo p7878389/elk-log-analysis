@@ -2,7 +2,7 @@
  * Shared UI state, navigation, drawer registry, modal, and primitive component contracts.
  */
 
-import type { CallItem, GitLabSourceItem, TokenMember, TokenSnippet } from './api';
+import type { CallItem, ElkEnvConfigItem, GitLabSourceItem, TokenMember, TokenSnippet } from './api';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -100,6 +100,10 @@ export interface DrawerPayloadMap {
   'gitlab-source': {
     source?: GitLabSourceItem | null;
     onSaved?: (msg: string) => void;
+  };
+  'env-form': {
+    env?: ElkEnvConfigItem | null;
+    onSaved?: () => void;
   };
   'token-reveal': {
     name: string;

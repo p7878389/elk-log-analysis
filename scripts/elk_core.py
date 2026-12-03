@@ -167,7 +167,7 @@ TIER_PRESETS = {
 GLOBAL_KEYS = ("URL", "MODE", "INDEX", "INDICES", "USERNAME", "PASSWORD", "API_KEY", "VERIFY_SSL", "CA_CERT",
                "KIBANA_SPACE", "KIBANA_API", "PROXY", "MAX_SIZE", "TIMEOUT", "MASK", "COLUMNS",
                "RELATED", "INDEX_FIELDS", "FOLLOW_KEYS")
-ENV_ONLY_KEYS = ("TIER", "ALIASES", "PRODUCTION", "FIELDS", "BRANCH", "SERVICE_MAP", "ALIGN", "AUTO_INDEX")
+ENV_ONLY_KEYS = ("TIER", "ALIASES", "PRODUCTION", "DISABLED", "FIELDS", "BRANCH", "SERVICE_MAP", "ALIGN", "AUTO_INDEX")
 SYSTEM_KEYS = ("ENVS", "ENVIRONMENTS", "DEFAULT_ENV", "FIELDS", "CONFIG", "ENV")
 ENV_KEYS = GLOBAL_KEYS + ENV_ONLY_KEYS
 
@@ -276,7 +276,7 @@ def _flat_config(environ, notes):
         return var
 
     names = [n.strip() for n in environ.get("ELK_ENVS", "").split(",") if n.strip()]
-    cfg = {"default_env": environ.get("ELK_DEFAULT_ENV") or names[0],
+    cfg = {"default_env": environ.get("ELK_DEFAULT_ENV") or (names[0] if names else None),
            "fields": _json(environ.get("ELK_FIELDS"), "ELK_FIELDS"),
            "environments": {},
            "_layers": {"source": notes.get("source"), "ignored": notes.get("ignored", []),
@@ -321,6 +321,8 @@ def _flat_config(environ, notes):
             env["aliases"] = [a.strip() for a in g("ALIASES", global_ok=False).split(",") if a.strip()]
         if g("PRODUCTION", global_ok=False) is not None:
             env["production"] = _bool(g("PRODUCTION", global_ok=False))
+        if g("DISABLED", global_ok=False) is not None:
+            env["disabled"] = _bool(g("DISABLED", global_ok=False))
         for key in ("BRANCH", "ALIGN"):
             if g(key, global_ok=False):
                 env[key.lower()] = g(key, global_ok=False)
@@ -361,9 +363,21 @@ def _flat_config(environ, notes):
     return cfg
 
 
-def apply_tiers(cfg):
+def apply_tiers(cfg, include_disabled=False):
     """补齐环境级别及其预设（只填未显式配置的项）。预设别名只在该级别唯一时生效，避免多个生产环境抢同一个别名。"""
-    envs = cfg.get("environments", {})
+    raw_envs = cfg.get("environments", {})
+    disabled_envs = {}
+    envs = {}
+    for name, env in raw_envs.items():
+        if not include_disabled and env.get("disabled"):
+            disabled_envs[name] = env
+        else:
+            envs[name] = env
+    cfg["environments"] = envs
+    if disabled_envs:
+        cfg["_disabled_envs"] = disabled_envs
+    if cfg.get("default_env") not in envs:
+        cfg["default_env"] = next(iter(envs), None)
     for name, env in envs.items():
         src = env.setdefault("_src", {})
         if env.get("tier"):
@@ -431,7 +445,7 @@ def config_from_ccswitch():
     return obj
 
 
-def _config_from_object(obj, label):
+def _config_from_object(obj, label, include_disabled=False):
     """{default_env, fields, defaults, environments:[...]} 对象 → 分层配置。defaults 为全局层，
     每项的键与 ELK_ENVIRONMENTS 相同（env/url/index/username/password…）。"""
     defaults = obj.get("defaults") or {}
@@ -442,12 +456,12 @@ def _config_from_object(obj, label):
     if obj.get("default_env"):
         base["ELK_DEFAULT_ENV"] = obj["default_env"]
     synth, notes = expand_env_array(obj["environments"], base, label=label + " environments")
-    return apply_tiers(_flat_config(synth, notes))
+    return apply_tiers(_flat_config(synth, notes), include_disabled=include_disabled)
 
 
-def _load_cfg_dict(cfg, label):
+def _load_cfg_dict(cfg, label, include_disabled=False):
     if isinstance(cfg.get("environments"), list):
-        return _config_from_object(cfg, label)
+        return _config_from_object(cfg, label, include_disabled=include_disabled)
     cfg = dict(cfg)
     envs = dict(cfg.get("environments") or {})
     defaults = cfg.get("defaults") or {}
@@ -457,25 +471,26 @@ def _load_cfg_dict(cfg, label):
         merged["_src"] = dict({k: "全局" for k in defaults}, **{k: "环境" for k in env})
         envs[name] = merged
     cfg["environments"] = envs
-    return apply_tiers(cfg)
+    return apply_tiers(cfg, include_disabled=include_disabled)
 
 
-def load_config():
+def load_config(include_disabled=False):
     """配置来源按优先级取第一个存在的：MCP env（ELK_ENVIRONMENTS 数组 > ELK_ENVS 平铺）
     > 统一配置文件 config.json > cc-switch 中 elk MCP 条目的 elk 对象 > envs.json。"""
     cfg = config_from_environ()
     if cfg:
-        return apply_tiers(cfg)
+        return apply_tiers(cfg, include_disabled=include_disabled)
     try:
         import unified_config
         unified_elk = unified_config.get_elk_section()
         if unified_elk is not None:
-            return _load_cfg_dict(unified_elk, unified_config.config_path() or "config.json")
+            return _load_cfg_dict(unified_elk, unified_config.config_path() or "config.json",
+                                  include_disabled=include_disabled)
     except ImportError:
         pass
     obj = config_from_ccswitch()
     if obj is not None:
-        return _config_from_object(obj, CCSWITCH_LABEL)
+        return _config_from_object(obj, CCSWITCH_LABEL, include_disabled=include_disabled)
     if not os.path.exists(CONFIG_PATH):
         raise ElkError("未找到环境配置：请在 config.json 的 elk 段、cc-switch 的 elk MCP 配置顶层，"
                        "或 %s 中配置 ELK 环境。" % CONFIG_PATH)
@@ -485,13 +500,15 @@ def load_config():
         print("[elk] 警告: %s 权限为 %o，建议 chmod 600" % (CONFIG_PATH, mode), file=sys.stderr)
     with open(CONFIG_PATH, encoding="utf-8") as f:
         cfg = json.load(f)
-    return _load_cfg_dict(cfg, CONFIG_PATH)
+    return _load_cfg_dict(cfg, CONFIG_PATH, include_disabled=include_disabled)
 
 
 def get_env(cfg, name):
     envs = cfg.get("environments", {})
     name = name or os.environ.get("ELK_ENV") or cfg.get("default_env")
     if not name:
+        if not envs:
+            raise ElkError("当前没有可用的 ELK 环境（可能尚未配置或已全部禁用）")
         raise ElkError("未指定环境，可选: " + ", ".join(envs))
     for key, env in envs.items():
         if name == key or name in env.get("aliases", []):
@@ -502,6 +519,9 @@ def get_env(cfg, name):
             fields.update(env.get("fields", {}))
             env["_fields"] = fields
             return env
+    for key, env in (cfg.get("_disabled_envs") or {}).items():
+        if name == key or name in env.get("aliases", []):
+            raise ElkError("环境 '%s' 已被禁用" % key)
     raise ElkError("未知环境 '%s'，可选: %s" % (name, ", ".join(envs)))
 
 

@@ -1320,8 +1320,8 @@ tbody tr.row-highlight {
 /* Toast */
 .toast {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  top: 20px;
+  left: 50%;
   z-index: 90;
   background: var(--accent);
   color: var(--accent-fg);
@@ -1334,7 +1334,7 @@ tbody tr.row-highlight {
   align-items: center;
   gap: 8px;
   opacity: 0;
-  transform: translateY(8px);
+  transform: translate(-50%, -8px);
   pointer-events: none;
   transition: opacity 0.16s ease, transform 0.16s ease;
   max-width: min(440px, calc(100vw - 40px));
@@ -1350,7 +1350,7 @@ tbody tr.row-highlight {
 
 .toast.show {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate(-50%, 0);
 }
 
 .toast-error {

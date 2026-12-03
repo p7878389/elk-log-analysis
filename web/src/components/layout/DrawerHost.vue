@@ -5,6 +5,7 @@ import { useDrawer } from '@/composables/useDrawer';
 import { CallDetailDrawer } from '@/views/audit';
 import { CloneDrawer, GcDrawer } from '@/views/storage';
 import {
+  EnvFormDrawer,
   GitLabSourceDrawer,
   MemberFormDrawer,
   MemberTokenDrawer,
@@ -22,6 +23,7 @@ const WIDE_DRAWER_TYPES = new Set([
   'task-detail',
   'gc',
   'token-reveal',
+  'env-form',
 ]);
 
 const { isOpen, current, canGoBack, back, close } = useDrawer();
@@ -113,6 +115,13 @@ onBeforeUnmount(() => {
       />
       <GitLabSourceDrawer
         v-else-if="current?.type === 'gitlab-source'"
+        :payload="current.data"
+        :can-go-back="canGoBack"
+        @close="close"
+        @back="back"
+      />
+      <EnvFormDrawer
+        v-else-if="current?.type === 'env-form'"
         :payload="current.data"
         :can-go-back="canGoBack"
         @close="close"

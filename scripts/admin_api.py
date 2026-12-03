@@ -365,7 +365,7 @@ def _handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None)
         clear_cookie = build_session_cookie("", 0, secure=is_secure_request(handler, http_mod))
         return _send_json(handler, 200, {"ok": True}, {"Set-Cookie": clear_cookie})
 
-    maintenance = endpoint in ("/gitlab/sources", "/gitlab/sources/test", "/tool", "/code/prepare", "/storage/index", "/repos/clone", "/tokens", "/tasks", "/storage/gc", "/storage/worktree", "/doctor", "/repos/sync") or endpoint.startswith(("/tokens/", "/tasks/"))
+    maintenance = endpoint in ("/elk/envs", "/elk/envs/test", "/gitlab/sources", "/gitlab/sources/test", "/tool", "/code/prepare", "/storage/index", "/repos/clone", "/tokens", "/tasks", "/storage/gc", "/storage/worktree", "/doctor", "/repos/sync") or endpoint.startswith(("/tokens/", "/tasks/", "/elk/envs/"))
     auth = handler.headers.get("Authorization", "")
     bearer = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
 

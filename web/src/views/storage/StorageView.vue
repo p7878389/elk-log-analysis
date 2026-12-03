@@ -17,7 +17,7 @@ import type { LineTabItem, StackedBarSegment, StorageTab } from '@/types/ui';
 import ReposTab from './ReposTab.vue';
 import WorktreesTab from './WorktreesTab.vue';
 
-const POLL_INTERVAL_MS = 1000;
+const POLL_INTERVAL_MS = 400;
 
 const { user, writeEnabled, writeHint } = useAuth();
 const { storageTab, setStorageTab, updateShellMeta } = useNav();
@@ -200,6 +200,41 @@ async function handleSyncRepos(): Promise<void> {
   } finally {
     syncingRepos.value = false;
   }
+}
+
+function handleWorktreeDeleted(name: string): void {
+  const cur = snap.value;
+  if (cur?.data?.worktrees) {
+    const kept = cur.data.worktrees.filter((w) => w.name !== name);
+    if (kept.length !== cur.data.worktrees.length) {
+      const counts = {
+        fresh: 0,
+        stale: 0,
+        building: 0,
+        failed: 0,
+        missing: 0,
+        residue: 0,
+        total: kept.length,
+      };
+      for (const w of kept) {
+        if (w.state !== 'unknown') {
+          counts[w.state] += 1;
+        }
+      }
+      snap.value = {
+        ...cur,
+        data: {
+          ...cur.data,
+          worktrees: kept,
+          worktrees_bytes: kept.reduce((s, w) => s + w.size, 0),
+          worktrees_code_bytes: kept.reduce((s, w) => s + w.source_bytes, 0),
+          worktrees_index_bytes: kept.reduce((s, w) => s + w.index_bytes, 0),
+          worktree_counts: counts,
+        },
+      };
+    }
+  }
+  void loadStorage(true, true);
 }
 
 function handleOpenGc(): void {
@@ -400,6 +435,7 @@ onBeforeUnmount(() => {
         :code-tooltip="codeTooltip"
         :loading="loading"
         @refresh="loadStorage(true, true)"
+        @deleted="handleWorktreeDeleted"
       />
 
       <ReposTab

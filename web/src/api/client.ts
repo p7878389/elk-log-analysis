@@ -20,6 +20,11 @@ import type {
   DeleteWorktreeRequest,
   DeleteWorktreeResponse,
   DoctorRequest,
+  ElkEnvDeleteResponse,
+  ElkEnvMutationResponse,
+  ElkEnvSaveRequest,
+  ElkEnvTestResponse,
+  ElkEnvsConfigResponse,
   GcDryRunRequest,
   GcDryRunResponse,
   GcExecuteRequest,
@@ -453,5 +458,41 @@ export function invokeAdminTool<T = unknown>(
       name,
       arguments: args,
     },
+  });
+}
+
+// 21. ELK Environments Management (/api/admin/elk/envs)
+export function getElkEnvsConfig(): Promise<ElkEnvsConfigResponse> {
+  return adminFetch<ElkEnvsConfigResponse>('/elk/envs');
+}
+
+export function createElkEnv(req: ElkEnvSaveRequest): Promise<ElkEnvMutationResponse> {
+  return adminFetch<ElkEnvMutationResponse>('/elk/envs', {
+    method: 'POST',
+    body: req,
+  });
+}
+
+export function updateElkEnv(
+  name: string,
+  req: ElkEnvSaveRequest,
+): Promise<ElkEnvMutationResponse> {
+  return adminFetch<ElkEnvMutationResponse>(`/elk/envs/${encodeURIComponent(name)}`, {
+    method: 'PATCH',
+    body: req,
+  });
+}
+
+export function deleteElkEnv(name: string): Promise<ElkEnvDeleteResponse> {
+  return adminFetch<ElkEnvDeleteResponse>(`/elk/envs/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+    body: {},
+  });
+}
+
+export function testElkEnv(req: ElkEnvSaveRequest): Promise<ElkEnvTestResponse> {
+  return adminFetch<ElkEnvTestResponse>('/elk/envs/test', {
+    method: 'POST',
+    body: req,
   });
 }

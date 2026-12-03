@@ -24,6 +24,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'refresh'): void;
+  (e: 'deleted', name: string): void;
 }>();
 
 const { openOpLog } = useNav();
@@ -156,7 +157,7 @@ async function handleDelete(w: StorageWorktreeItem): Promise<void> {
     } else {
       showToast(`已安全删除 ${res.name}`);
     }
-    emit('refresh');
+    emit('deleted', w.name);
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) {
       showToast(`删除被拒绝（409）：${formatApiError(err, '目录已变更或受保护')}，已刷新最新状态`, {
@@ -165,7 +166,7 @@ async function handleDelete(w: StorageWorktreeItem): Promise<void> {
       emit('refresh');
     } else if (err instanceof ApiError && err.status === 404) {
       showToast(`目录 ${w.name} 已不存在，正在刷新列表`);
-      emit('refresh');
+      emit('deleted', w.name);
     } else {
       showToast(formatApiError(err, `删除 ${w.name} 失败`), { tone: 'error' });
     }
