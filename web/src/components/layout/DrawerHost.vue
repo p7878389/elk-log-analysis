@@ -13,6 +13,7 @@ import {
 } from '@/views/system';
 import { PrepareDrawer } from '@/views/workbench';
 import ChangePasswordDrawer from './ChangePasswordDrawer.vue';
+import QuickGuideDrawer from './QuickGuideDrawer.vue';
 import TaskDetailDrawer from './TaskDetailDrawer.vue';
 import TasksDrawer from './TasksDrawer.vue';
 
@@ -24,6 +25,7 @@ const WIDE_DRAWER_TYPES = new Set([
   'gc',
   'token-reveal',
   'env-form',
+  'quick-guide',
 ]);
 
 const { isOpen, current, canGoBack, back, close } = useDrawer();
@@ -176,6 +178,12 @@ onBeforeUnmount(() => {
       />
       <ChangePasswordDrawer
         v-else-if="current?.type === 'change-password'"
+        :can-go-back="canGoBack"
+        @close="close"
+        @back="back"
+      />
+      <QuickGuideDrawer
+        v-else-if="current?.type === 'quick-guide'"
         :can-go-back="canGoBack"
         @close="close"
         @back="back"
