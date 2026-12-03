@@ -44,21 +44,27 @@ check_docker() {
   docker info >/dev/null 2>&1 || die "Docker 未运行：sudo systemctl start docker，或启动 Docker Desktop"
 }
 
-# 首次运行只创建 .env，不启动：模板里没有真实的 ELK 地址和密码
+# 首次运行创建 .env 与 config/config.json，不启动：模板里没有真实的 ELK 地址和密码
 init_files() {
   CREATED=""
   if [ ! -f .env ]; then
     (umask 077 && cp .env.example .env)
     CREATED=".env"
   fi
+  if [ ! -f config/config.json ] && [ ! -f config/envs.json ] \
+     && [ -z "$(env_get ELK_ENVIRONMENTS)" ] && [ -z "$(env_get ELK_ENVS)" ]; then
+    mkdir -p config
+    (umask 077 && cp config/config.example.json config/config.json)
+    CREATED="${CREATED:+$CREATED、}config/config.json"
+  fi
 }
 
-# ELK 环境：.env 的 ELK_ENVIRONMENTS / ELK_ENVS，或改用文件 config/envs.json
+# ELK 环境：config/config.json、.env 的 ELK_ENVIRONMENTS / ELK_ENVS，或旧版 config/envs.json
 check_elk_config() {
-  [ -n "$(env_get ELK_ENVIRONMENTS)" ] || [ -n "$(env_get ELK_ENVS)" ] || [ -f config/envs.json ] \
-    || die "未配置 ELK 环境：在 .env 中填写 ELK_ENVS 与 ELK_<环境>_URL/INDEX/USERNAME/PASSWORD（见 .env.example），或提供 config/envs.json"
-  if grep -q '^ELK_[A-Z0-9_]*_URL=.*\.example\.com' .env; then
-    echo "提示：.env 中仍有 example.com 示例地址，请改成实际的 Kibana / ES 地址"
+  [ -f config/config.json ] || [ -n "$(env_get ELK_ENVIRONMENTS)" ] || [ -n "$(env_get ELK_ENVS)" ] || [ -f config/envs.json ] \
+    || die "未配置 ELK 环境：请在 config/config.json 的 elk.environments 中填写环境配置（参考 config/config.example.json）"
+  if grep -q '"url": *"http://kibana.*\.example\.com"' config/config.json 2>/dev/null || grep -q '^ELK_[A-Z0-9_]*_URL=.*\.example\.com' .env; then
+    echo "提示：配置中仍有 example.com 示例地址，请改成实际的 Kibana / ES 地址"
   fi
 }
 
@@ -123,7 +129,10 @@ prepare_dirs() {
     fi
   done
   if [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; then
-    for f in config/envs.json config/tokens.json; do
+    if [ -d config ]; then
+      chown 10001:10001 config
+    fi
+    for f in config/config.json config/envs.json config/tokens.json; do
       if [ -f "$f" ]; then chown 10001:10001 "$f" && chmod 600 "$f"; fi
     done
   fi
@@ -159,34 +168,24 @@ cmd_up() {
   [ -n "$PUBLISH" ] && set_env ELK_HTTP_PUBLISH "$PUBLISH"
   if [ -n "$CREATED" ]; then
     echo "已从模板创建：$CREATED"
-    echo "请在 .env 中填写 ELK 环境（ELK_ENVS、ELK_<环境>_URL/INDEX/USERNAME/PASSWORD）、GitLab 令牌等，再重新运行本脚本"
+    echo "请在 config/config.json 中填写 ELK 环境（及可选预设管理员 admin_users / GitLab 来源），再重新运行本脚本"
     exit 0
   fi
   check_elk_config
   ensure_image
   detect_storage
   prepare_dirs   # 在任何 docker compose run 之前：否则 Docker 会以 root 自动创建宿主机数据目录
+  endpoint=$(docker compose run --rm --no-deps -T elk-mcp python /app/scripts/http_health.py --endpoint)
+  scheme=${endpoint% *}
+  ELK_HTTP_PORT=${endpoint##* }
+  export ELK_HTTP_PORT
   before=$(docker compose ps -q elk-mcp)
   old=""
   if [ -n "$before" ]; then old=$(docker exec "$before" readlink -f /opt/gitnexus/current); fi
   import_host_tools
   ADMIN_TOKEN=""
-  if [ -z "$(env_get ELK_HTTP_TOKENS)" ] && [ ! -f config/tokens.json ]; then
-    registered=$(docker compose run --rm --no-deps -T elk-mcp python -c 'import os; print(int(os.path.isfile(os.environ["ELK_HTTP_TOKENS_FILE"])))')
-    [ "$registered" = 1 ] || gen_admin_token
-  fi
   ADMIN_INIT_USER=""
   ADMIN_INIT_PASS=""
-  case "${ELK_HTTP_ADMIN_UI:-$(env_get ELK_HTTP_ADMIN_UI)}" in
-    0|false|False|FALSE|no|NO) ;;
-    *)
-      if [ -z "${ELK_ADMIN_PASSWORD:-$(env_get ELK_ADMIN_PASSWORD)}" ] \
-         && [ -z "${ELK_ADMIN_PASSWORD_HASH:-$(env_get ELK_ADMIN_PASSWORD_HASH)}" ]; then
-        has_admin=$(docker compose run --rm --no-deps -T elk-mcp python -c 'import sys; sys.path.insert(0, "/app/scripts"); import admin_users; print(int(admin_users.has_configured_users()))')
-        [ "$has_admin" = 1 ] || init_admin_user
-      fi
-      ;;
-  esac
   docker compose up -d
   if [ -n "$before" ] && [ "$before" = "$(docker compose ps -q elk-mcp)" ]; then
     new=$(docker exec "$before" readlink -f /opt/gitnexus/current)
@@ -194,31 +193,16 @@ cmd_up() {
   fi
   wait_healthy
   reuse_host_indexes
-  addr=$(docker compose port elk-mcp 8765)
+  addr=$(docker compose port elk-mcp "$ELK_HTTP_PORT")
   echo
-  scheme=http
-  [ -z "${ELK_HTTP_CERT:-$(env_get ELK_HTTP_CERT)}" ] || scheme=https
   origin="$scheme://$addr"
   domain=${ELK_DOMAIN:-$(env_get ELK_DOMAIN)}
   [ -z "$domain" ] || origin="https://$domain"
   echo "管理控制台 $origin/admin/  MCP $origin/mcp（镜像 $(image_ref)）"
-  [ -n "$domain${ELK_HTTP_ADMIN_ORIGIN:-$(env_get ELK_HTTP_ADMIN_ORIGIN)}" ] || echo "管理写操作需设置 ELK_HTTP_ADMIN_ORIGIN 为浏览器实际来源"
-  case ",${COMPOSE_PROFILES:-$(env_get COMPOSE_PROFILES)}," in *,tls,*) [ -n "${ELK_HTTP_TRUSTED_PROXIES:-$(env_get ELK_HTTP_TRUSTED_PROXIES)}" ] || echo "请配置可信反代地址以按客户端限流";; esac
-  if [ -n "$ADMIN_INIT_PASS" ]; then
-    echo "已初始化管理控制台管理员账号（首次登录需修改密码，仅显示这一次，请妥善保存）："
-    echo
-    echo "  用户名: $ADMIN_INIT_USER"
-    echo "  初始密码: $ADMIN_INIT_PASS"
-    echo
-    echo "重置密码：docker compose exec elk-mcp python /app/scripts/mcp_http.py admin-user reset-password $ADMIN_INIT_USER"
-  fi
-  if [ -n "$ADMIN_TOKEN" ]; then
-    echo "已生成管理员 token（prod、admin 权限，只显示这一次，请妥善保存）："
-    echo
-    echo "  $ADMIN_TOKEN"
-    echo
-    echo "已写入 .env 的 ELK_HTTP_TOKENS。添加成员：docker compose exec elk-mcp python /app/scripts/mcp_http.py gen-token <成员名>，"
-    echo "把输出的 JSON 加进 ELK_HTTP_TOKENS 数组后运行 ./docker-up.sh"
+  has_admin=$(docker compose exec -T elk-mcp python -c 'import sys; sys.path.insert(0, "/app/scripts"); import admin_users; print(int(admin_users.has_configured_users()))' 2>/dev/null || echo 1)
+  if [ "$has_admin" != 1 ]; then
+    echo "管理员尚未初始化：请打开 $origin/admin/，按下面日志中的一次性 Setup Token 完成初始化："
+    docker compose logs --tail 20 elk-mcp | grep 'Setup Token\|初始化令牌' || echo "  查看命令：docker compose logs elk-mcp"
   fi
   boot_hint
 }

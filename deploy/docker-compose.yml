@@ -1,9 +1,9 @@
 # 服务器上的部署文件，只引用已构建好的镜像，不在这里构建，也不依赖源码；服务器上也不需要预装 node / gitnexus。
 # 镜像在开发机或 CI 中由源码仓库的 deploy/build-image.sh 构建，它同时生成部署包（本文件、模板与脚本）。
-# 推荐在部署目录（部署包解压处，如 /opt/elk-mcp）运行一键脚本：./docker-up.sh，首次会初始化 .env 并生成管理员 token
-# 配置全部来自 .env（env_file 传给容器）：ELK 环境、成员 token、GitLab 凭据、数据目录、gitnexus 版本等，见 .env.example
+# 推荐在部署目录（部署包解压处，如 /opt/elk-mcp）运行一键脚本：./docker-up.sh
+# 部署参数（镜像、端口、目录映射）来自 .env；应用业务配置（ELK、管理员、成员 Token、GitLab、HTTP 选项）统一放在 config/config.json
 # 手动用法（在部署目录下）：
-#   cp .env.example .env && chmod 600 .env，填写 ELK_IMAGE、ELK_* 环境与密码、ELK_HTTP_TOKENS
+#   cp .env.example .env && cp config/config.example.json config/config.json && chmod 600 .env config/config.json
 #   docker compose up -d                       # 先运行 gitnexus-install，再启动 elk-mcp；镜像不在本机时从镜像仓库拉取
 #   docker compose --profile tls up -d         # 同时启动 Caddy 自动 HTTPS（需公网域名，见 Caddyfile）
 
@@ -77,7 +77,7 @@ services:
       PATH: /opt/gitnexus/current/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
     ports:
       # 默认只监听本机，由反向代理对外；内网直连在 .env 中设 ELK_HTTP_PUBLISH=8765
-      - "${ELK_HTTP_PUBLISH:-127.0.0.1:8765}:8765"
+      - "${ELK_HTTP_PUBLISH:-127.0.0.1:8765}:${ELK_HTTP_PORT:-8765}"
     # 容器不继承宿主机 /etc/hosts：若服务器靠 hosts 解析 Kibana 域名，在这里补上
     # extra_hosts:
     #   - "kibana-test.example.com:10.0.0.10"
@@ -87,8 +87,8 @@ services:
       - ${ELK_GITNEXUS_TOOLS_DIR:-gitnexus-tools}:/opt/gitnexus:ro   # gitnexus-install 安装的 node + gitnexus（只读）
       - ${ELK_DATA_DIR:-elk-data}:/data      # 缓存（cache/worktrees 下的分支副本与 GitNexus 索引）、日志、索引登记表
       - ${ELK_REPOS_DIR:-elk-repos}:/repos   # GitLab clone 下来的仓库（部分 clone）
-      # 可选：改用文件配置时放 envs.json / tokens.json，以及证书、SSH 私钥等；挂目录而非单文件，tokens 修改后自动生效
-      - ./config:/config:ro
+      # 统一应用配置目录（config/config.json 可写，支持网页初始化、改密、成员与 GitLab 来源热更新），以及可选证书、SSH 私钥
+      - ./config:/config
       # 不用 GitLab 令牌、改用 SSH 拉取已有仓库时，挂载只读 deploy key：
       # - ~/.ssh/elk_deploy_key:/home/elk/.ssh/id_ed25519:ro
       # - ~/.ssh/known_hosts:/home/elk/.ssh/known_hosts:ro
@@ -100,6 +100,7 @@ services:
     logging: *logging
     environment:
       ELK_DOMAIN: ${ELK_DOMAIN:-}
+      ELK_HTTP_PORT: ${ELK_HTTP_PORT:-8765}
     read_only: true
     tmpfs: ["/tmp:rw,nosuid,nodev,size=64m,mode=1777", "/config:rw,nosuid,nodev,size=64m"]
     security_opt: ["no-new-privileges:true"]

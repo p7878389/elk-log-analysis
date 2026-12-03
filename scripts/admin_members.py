@@ -12,6 +12,7 @@ import shutil
 import admin_audit
 import admin_users
 import admin_token_cipher
+import unified_config
 
 
 class RequestError(ValueError):
@@ -27,7 +28,14 @@ def rows(doc):
     return doc["tokens"] if isinstance(doc, dict) else doc
 
 
+def _is_unified_tokens_path(path):
+    ucfg = unified_config.config_path()
+    return bool(ucfg and path and os.path.abspath(path) == ucfg)
+
+
 def document(path):
+    if _is_unified_tokens_path(path):
+        return unified_config.get_tokens_doc()
     if path and os.path.isfile(path):
         with open(path, encoding="utf8") as f:
             return json.load(f)
@@ -231,6 +239,19 @@ def edit(http, actor, bearer, method, name, data, current_user=None):
                     if method == "BACKFILL":
                         record["sha256"] = hashed
                         record.pop("token", None)
+            if _is_unified_tokens_path(path):
+                before_doc = unified_config.get_tokens_doc() if os.path.exists(path) else None
+                admin_audit.write_admin_audit(actor, action, target, None, phase="accepted", operation_id=operation_id)
+                unified_config.save_tokens_doc(doc)
+                try:
+                    admin_audit.write_admin_audit(actor, action, target, True, diff=diff,
+                                                  phase="finished", operation_id=operation_id)
+                except admin_audit.AuditWriteError:
+                    if before_doc is not None:
+                        unified_config.save_tokens_doc(before_doc)
+                    raise
+                store.items, store._stat_key = snapshot, None
+                return dict(response, applied=True)
             fd, tmp = tempfile.mkstemp(dir=parent)
             try:
                 with os.fdopen(fd, "w", encoding="utf8") as f:

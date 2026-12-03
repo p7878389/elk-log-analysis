@@ -445,36 +445,47 @@ def _config_from_object(obj, label):
     return apply_tiers(_flat_config(synth, notes))
 
 
+def _load_cfg_dict(cfg, label):
+    if isinstance(cfg.get("environments"), list):
+        return _config_from_object(cfg, label)
+    cfg = dict(cfg)
+    envs = dict(cfg.get("environments") or {})
+    defaults = cfg.get("defaults") or {}
+    for name, env in list(envs.items()):
+        merged = dict(defaults)
+        merged.update(env)
+        merged["_src"] = dict({k: "全局" for k in defaults}, **{k: "环境" for k in env})
+        envs[name] = merged
+    cfg["environments"] = envs
+    return apply_tiers(cfg)
+
+
 def load_config():
     """配置来源按优先级取第一个存在的：MCP env（ELK_ENVIRONMENTS 数组 > ELK_ENVS 平铺）
-    > cc-switch 中 elk MCP 条目的 elk 对象 > envs.json。"""
+    > 统一配置文件 config.json > cc-switch 中 elk MCP 条目的 elk 对象 > envs.json。"""
     cfg = config_from_environ()
     if cfg:
         return apply_tiers(cfg)
+    try:
+        import unified_config
+        unified_elk = unified_config.get_elk_section()
+        if unified_elk is not None:
+            return _load_cfg_dict(unified_elk, unified_config.config_path() or "config.json")
+    except ImportError:
+        pass
     obj = config_from_ccswitch()
     if obj is not None:
         return _config_from_object(obj, CCSWITCH_LABEL)
     if not os.path.exists(CONFIG_PATH):
-        raise ElkError("未找到环境配置：请在 cc-switch 的 elk MCP 配置顶层添加 elk 对象"
-                       "（{\"default_env\":\"test\",\"environments\":[{\"env\":\"test\",\"url\":\"...\"}]}），"
-                       "或创建 %s（模板见 skill 目录 envs.example.json）。" % CONFIG_PATH)
+        raise ElkError("未找到环境配置：请在 config.json 的 elk 段、cc-switch 的 elk MCP 配置顶层，"
+                       "或 %s 中配置 ELK 环境。" % CONFIG_PATH)
     # 凭据可以写明文，也可以写 env:<变量名> / keychain:<service>/<account> 引用；含明文时文件应只让本人可读
     mode = os.stat(CONFIG_PATH).st_mode & 0o777
     if mode & 0o077 and os.name != "nt":  # Windows 权限由 ACL 控制，st_mode 恒为 666，无参考意义
         print("[elk] 警告: %s 权限为 %o，建议 chmod 600" % (CONFIG_PATH, mode), file=sys.stderr)
     with open(CONFIG_PATH, encoding="utf-8") as f:
         cfg = json.load(f)
-    if isinstance(cfg.get("environments"), list):
-        # 数组写法：与 ELK_ENVIRONMENTS 相同的简化键；defaults 为全局层
-        return _config_from_object(cfg, CONFIG_PATH)
-    # envs.json 同样分层：顶层 defaults 为全局，environments.<name> 覆盖之
-    defaults = cfg.get("defaults") or {}
-    for name, env in list(cfg.get("environments", {}).items()):
-        merged = dict(defaults)
-        merged.update(env)
-        merged["_src"] = dict({k: "全局" for k in defaults}, **{k: "环境" for k in env})
-        cfg["environments"][name] = merged
-    return apply_tiers(cfg)
+    return _load_cfg_dict(cfg, CONFIG_PATH)
 
 
 def get_env(cfg, name):

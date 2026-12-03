@@ -157,7 +157,32 @@ def handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None):
 def _gitnexus_enabled(http_mod):
     if bool(getattr(http_mod, "GITNEXUS", False)) or bool(getattr(http_mod, "GITNEXUS_MCP", False)):
         return True
+    try:
+        import unified_config
+        if unified_config.is_enabled():
+            return bool(unified_config.get_http_settings().get("gitnexus_mcp"))
+    except ImportError:
+        pass
     return (os.environ.get("ELK_GITNEXUS_MCP") or "").lower() in ("1", "true", "yes")
+
+
+def _issue_session_login_response(handler, http_mod, user, ip, audit_action, server_port=None):
+    plain_sid, sid_sha, ttl = admin_users.create_session(
+        user["username"],
+        session_version=user.get("session_version", ""),
+        ip=ip,
+        user_agent=handler.headers.get("User-Agent", ""),
+    )
+    user["auth_mode"] = "session"
+    user["session_sha256"] = sid_sha
+    write_admin_audit(user["name"], audit_action, user["name"], True, detail="ip=" + ip, fail_closed=False)
+    cookie_hdr = build_session_cookie(plain_sid, ttl, secure=is_secure_request(handler, http_mod))
+    return _send_json(
+        handler,
+        200,
+        _build_me_payload(handler, http_mod, user, server_port=server_port),
+        {"Set-Cookie": cookie_hdr},
+    )
 
 
 def _build_me_payload(handler, http_mod, user, server_port=None):
@@ -204,17 +229,73 @@ def _handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None)
     endpoint = path[len("/api/admin"):]
     server_port = handler.server.server_address[1] if getattr(handler, "server", None) else None
 
-    # 0. 登录态公开/预鉴权接口（/auth/status, /auth/login, /auth/logout）
+    # 0. 登录态公开/预鉴权接口（/auth/status, /auth/setup, /auth/login, /auth/logout）
     if endpoint == "/auth/status":
         if method != "GET":
             if body_reader is not None:
                 handler.close_connection = True
             return _send_json(handler, 405, {"error": "仅支持 GET"}, {"Allow": "GET"})
+        configured = admin_users.has_configured_users(http_mod=http_mod)
+        origin_policy = resolve_admin_origins(http_mod, server_port=server_port)
         return _send_json(handler, 200, {
             "server_version": http_mod.mcp.SERVER_INFO["version"],
-            "configured": admin_users.has_configured_users(http_mod=http_mod),
+            "configured": configured,
+            "setup_required": not configured,
             "session_ttl_sec": admin_users.get_session_ttl(),
+            "write_enabled": origin_policy["write_enabled"],
+            "write_hint": origin_policy["hint"],
+            "config_storage": _tokens_writable_info(http_mod),
         })
+
+    if endpoint == "/auth/setup":
+        if method != "POST":
+            if body_reader is not None:
+                handler.close_connection = True
+            return _send_json(handler, 405, {"error": "仅支持 POST"}, {"Allow": "POST"})
+        origin_err = check_auth_origin(handler, http_mod) or check_write_origin(handler, http_mod, method)
+        if origin_err:
+            if body_reader is not None:
+                handler.close_connection = True
+            return _send_json(handler, 403, {"error": origin_err})
+        if body_reader is not None:
+            body, ok = body_reader()
+            if not ok:
+                return
+        data, parse_err = _parse_json_object(body)
+        if parse_err:
+            return _send_json(handler, 400, {"error": parse_err})
+        raw_token = data.get("setup_token")
+        raw_user = data.get("username")
+        raw_pass = data.get("password")
+        if (not isinstance(raw_token, str) or not raw_token.strip()
+                or not isinstance(raw_user, str) or not raw_user.strip()
+                or not isinstance(raw_pass, str) or not raw_pass):
+            return _send_json(handler, 400, {"error": "请完整填写 Setup Token、管理员用户名与密码"})
+        username = raw_user.strip()
+        ip = client_ip(handler)
+        blocked, retry_after = admin_users.LOGIN_RATE_LIMITER.check(ip, username)
+        if blocked:
+            write_admin_audit(username, "auth.setup", username, False, detail="初始化限流 ip=%s" % ip, fail_closed=False)
+            return _send_json(
+                handler,
+                429,
+                {"error": "尝试次数过多，请 %d 秒后重试" % retry_after, "retry_after": retry_after},
+                {"Retry-After": str(retry_after)},
+            )
+        status_code, err_msg, user = admin_users.complete_initial_setup(
+            raw_token, username, raw_pass, http_mod=http_mod,
+        )
+        if status_code == "already_configured":
+            return _send_json(handler, 409, {"error": err_msg})
+        if status_code == "invalid_token":
+            admin_users.LOGIN_RATE_LIMITER.record_failure(ip, username)
+            write_admin_audit(username, "auth.setup", username, False, detail="Setup Token 无效 ip=%s" % ip, fail_closed=False)
+            return _send_json(handler, 403, {"error": err_msg})
+        if status_code == "invalid_input":
+            return _send_json(handler, 400, {"error": err_msg})
+        if status_code != "ok" or not user:
+            return _send_json(handler, 503, {"error": err_msg or "初始化失败"})
+        return _issue_session_login_response(handler, http_mod, user, ip, "auth.setup", server_port=server_port)
 
     if endpoint == "/auth/login":
         if method != "POST":
@@ -259,22 +340,7 @@ def _handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None)
             admin_users.LOGIN_RATE_LIMITER.record_failure(ip, username)
             write_admin_audit(username, "auth.login", username, False, detail="用户名或密码错误 ip=%s" % ip, fail_closed=False)
             return _send_json(handler, 401, {"error": err_msg or "用户名或密码错误"})
-        plain_sid, sid_sha, ttl = admin_users.create_session(
-            user["username"],
-            session_version=user["session_version"],
-            ip=ip,
-            user_agent=handler.headers.get("User-Agent", ""),
-        )
-        user["auth_mode"] = "session"
-        user["session_sha256"] = sid_sha
-        write_admin_audit(user["name"], "auth.login", user["name"], True, detail="ip=" + ip, fail_closed=False)
-        cookie_hdr = build_session_cookie(plain_sid, ttl, secure=is_secure_request(handler, http_mod))
-        return _send_json(
-            handler,
-            200,
-            _build_me_payload(handler, http_mod, user, server_port=server_port),
-            {"Set-Cookie": cookie_hdr},
-        )
+        return _issue_session_login_response(handler, http_mod, user, ip, "auth.login", server_port=server_port)
 
     if endpoint == "/auth/logout":
         if method != "POST":

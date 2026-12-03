@@ -89,18 +89,28 @@ function Get-ImageRef {
   return "elk-mcp:latest"
 }
 
-# 首次运行只创建 .env，不启动：模板里没有真实的 ELK 地址和密码
+# 首次运行创建 .env 与 config\config.json，不启动：模板里没有真实的 ELK 地址和密码
 function Initialize-Files {
-  if (Test-Path .env) { return $null }
-  Copy-Item .env.example .env
-  Protect-File (Join-Path $PSScriptRoot ".env")
-  return ".env"
+  $created = @()
+  if (-not (Test-Path .env)) {
+    Copy-Item .env.example .env
+    Protect-File (Join-Path $PSScriptRoot ".env")
+    $created += ".env"
+  }
+  if (-not (Test-Path config\config.json) -and -not (Test-Path config\envs.json) -and -not (Get-EnvValue "ELK_ENVIRONMENTS") -and -not (Get-EnvValue "ELK_ENVS")) {
+    New-Item -ItemType Directory -Force -Path config | Out-Null
+    Copy-Item config\config.example.json config\config.json
+    Protect-File (Join-Path $PSScriptRoot "config\config.json")
+    $created += "config\config.json"
+  }
+  if ($created.Count -eq 0) { return $null }
+  return $created
 }
 
-# ELK 环境：.env 的 ELK_ENVIRONMENTS / ELK_ENVS，或改用文件 config\envs.json
+# ELK 环境：config\config.json、.env 的 ELK_ENVIRONMENTS / ELK_ENVS，或旧版 config\envs.json
 function Assert-ElkConfig {
-  if (-not ((Get-EnvValue "ELK_ENVIRONMENTS") -or (Get-EnvValue "ELK_ENVS") -or (Test-Path config\envs.json))) {
-    Fail "未配置 ELK 环境：在 .env 中填写 ELK_ENVS 与 ELK_<环境>_URL/INDEX/USERNAME/PASSWORD（见 .env.example），或提供 config\envs.json"
+  if (-not ((Test-Path config\config.json) -or (Get-EnvValue "ELK_ENVIRONMENTS") -or (Get-EnvValue "ELK_ENVS") -or (Test-Path config\envs.json))) {
+    Fail "未配置 ELK 环境：请在 config\config.json 的 elk.environments 中填写环境配置（参考 config\config.example.json）"
   }
 }
 
@@ -208,54 +218,28 @@ function Invoke-Up {
   # 函数返回空数组时得到 $null，单个元素时得到字符串，两种情况都按真假判断
   if ($created) {
     Write-Host "已从模板创建：$($created -join ', ')"
-    Write-Host "请在 .env 中填写 ELK 环境（ELK_ENVS、ELK_<环境>_URL/INDEX/USERNAME/PASSWORD）、GitLab 令牌等，再重新运行本脚本"
+    Write-Host "请在 config\config.json 中填写 ELK 环境（及可选预设管理员 admin_users / GitLab 来源），再重新运行本脚本"
     exit 0
   }
   Assert-ElkConfig
   Confirm-Image
   Confirm-Storage
+  $endpoint = Invoke-Docker compose run --rm --no-deps -T elk-mcp python /app/scripts/http_health.py --endpoint
+  $scheme, $env:ELK_HTTP_PORT = $endpoint.Trim().Split(" ")
   $before = Invoke-Docker compose ps -q elk-mcp
   if ($before) { $old = Invoke-Docker exec $before readlink -f /opt/gitnexus/current }
-  $token = $null
-  if (-not (Get-EnvValue "ELK_HTTP_TOKENS") -and -not (Test-Path config\tokens.json)) {
-    $file = Get-Setting "ELK_HTTP_TOKENS_FILE"
-    if (-not $file) { $file = "/data/tokens.json" }
-    $registered = Invoke-Docker compose run --rm --no-deps -T elk-mcp python -c 'import os,sys;print(int(os.path.isfile(sys.argv[1])))' $file
-    if ($registered -ne '1') { $token = New-AdminToken }
-  }
-  $adminInit = $null
-  $adminUi = Get-Setting "ELK_HTTP_ADMIN_UI"
-  if (($adminUi -notin @("0", "false", "no")) -and -not (Get-Setting "ELK_ADMIN_PASSWORD") -and -not (Get-Setting "ELK_ADMIN_PASSWORD_HASH")) {
-    $hasAdmin = Invoke-Docker compose run --rm --no-deps -T elk-mcp python -c 'import sys; sys.path.insert(0, "/app/scripts"); import admin_users; print(int(admin_users.has_configured_users()))'
-    if ($hasAdmin -ne '1') { $adminInit = Initialize-AdminUser }
-  }
   Invoke-Docker compose up -d
   # 已在运行的 elk-mcp 配置没变时 up 不会重建它：gitnexus 换了版本要重启才会加载新文件
   if ($before -and ($before -eq (Invoke-Docker compose ps -q elk-mcp)) -and ($old -ne (Invoke-Docker exec $before readlink -f /opt/gitnexus/current))) { Invoke-Docker compose restart elk-mcp }
   Wait-Healthy
-  $addr = (& docker compose port elk-mcp 8765 | Select-Object -First 1)
+  $addr = (& docker compose port elk-mcp $env:ELK_HTTP_PORT | Select-Object -First 1)
   Write-Host ""
-  $scheme = if (Get-Setting "ELK_HTTP_CERT") { "https" } else { "http" }
   $origin = "${scheme}://$addr"
   if ($domain = Get-Setting "ELK_DOMAIN") { $origin = "https://$domain" }
   Write-Host "管理控制台 $origin/admin/  MCP $origin/mcp"
-  if (-not $domain -and -not (Get-Setting "ELK_HTTP_ADMIN_ORIGIN")) { Write-Host "管理写操作需设置 ELK_HTTP_ADMIN_ORIGIN" }
-  if (((Get-Setting "COMPOSE_PROFILES") -split ',' -contains 'tls') -and -not (Get-Setting "ELK_HTTP_TRUSTED_PROXIES")) { Write-Host "请配置可信反代地址以按客户端限流" }
-  if ($adminInit) {
-    Write-Host "已初始化管理控制台管理员账号（首次登录需修改密码，仅显示这一次，请妥善保存）："
-    Write-Host ""
-    Write-Host "  用户名: $($adminInit.User)"
-    Write-Host "  初始密码: $($adminInit.Pass)"
-    Write-Host ""
-    Write-Host "重置密码：docker compose exec elk-mcp python /app/scripts/mcp_http.py admin-user reset-password $($adminInit.User)"
-  }
-  if ($token) {
-    Write-Host "已生成管理员 token（prod、admin 权限，只显示这一次，请妥善保存）："
-    Write-Host ""
-    Write-Host "  $token"
-    Write-Host ""
-    Write-Host "已写入 .env 的 ELK_HTTP_TOKENS。添加成员：docker compose exec elk-mcp python /app/scripts/mcp_http.py gen-token <成员名>，"
-    Write-Host "把输出的 JSON 加进 ELK_HTTP_TOKENS 数组后重新运行本脚本"
+  $hasAdmin = & docker compose exec -T elk-mcp python -c 'import sys; sys.path.insert(0, "/app/scripts"); import admin_users; print(int(admin_users.has_configured_users()))' 2>$null
+  if ($hasAdmin -ne '1') {
+    Write-Host "管理员尚未初始化：请打开 $origin/admin/，按 docker compose logs elk-mcp 输出的一次性 Setup Token 完成初始化"
   }
   Write-Host "提示：在 Docker Desktop 设置中勾选 Start Docker Desktop when you sign in，登录后服务自动恢复"
 }

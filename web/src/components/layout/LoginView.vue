@@ -11,8 +11,7 @@ import { useToast } from '@/composables/useToast';
 const LAST_USERNAME_KEY = 'elk_admin_last_username';
 const RESET_PASSWORD_CMD =
   'docker compose exec elk-mcp python /app/scripts/mcp_http.py admin-user reset-password admin';
-const INIT_PASSWORD_CMD =
-  'docker compose exec elk-mcp python /app/scripts/mcp_http.py admin-user set-password admin --generate --must-change';
+const SETUP_LOG_CMD = 'docker compose logs elk-mcp';
 
 const {
   authenticated,
@@ -21,12 +20,14 @@ const {
   submitting,
   authError,
   authConfigured,
+  setupRequired,
   sessionExpiredReason,
   serverVersion,
   sessionTtlSec,
   writeEnabled,
   writeHint,
   pendingCurrentPassword,
+  setupAdmin,
   login,
   changePassword,
   logout,
@@ -44,6 +45,14 @@ const capsLockOn = ref(false);
 const showForgot = ref(false);
 const rateLimitRemaining = ref(0);
 let countdownTimer: ReturnType<typeof setInterval> | null = null;
+
+// First-visit Web Setup state
+const setupToken = ref('');
+const showSetupToken = ref(false);
+const setupUsername = ref('admin');
+const setupPassword = ref('');
+const setupConfirmPassword = ref('');
+const setupError = ref<string | null>(null);
 
 // Forced first-login password change state
 const forceCurrentPwd = ref('');
@@ -68,8 +77,7 @@ const sessionTtlLabel = computed(() => {
   return `会话有效期 ${mins} 分钟`;
 });
 
-const pwdStrength = computed(() => {
-  const v = forceNewPwd.value;
+function evalPasswordStrength(v: string): { label: string; toneClass: string } {
   if (!v) {
     return { label: '待输入', toneClass: 'muted' };
   }
@@ -82,14 +90,16 @@ const pwdStrength = computed(() => {
   if (score === 2) return { label: '中等', toneClass: 'text-warning' };
   if (score === 3) return { label: '良好', toneClass: 'text-info' };
   return { label: '强', toneClass: 'text-success' };
-});
+}
 
-const pwdPolicyOk = computed(
-  () =>
-    forceNewPwd.value.length >= 10 &&
-    /[A-Za-z]/.test(forceNewPwd.value) &&
-    /\d/.test(forceNewPwd.value),
-);
+function isPasswordPolicyOk(v: string): boolean {
+  return v.length >= 10 && /[A-Za-z]/.test(v) && /\d/.test(v);
+}
+
+const pwdStrength = computed(() => evalPasswordStrength(forceNewPwd.value));
+const pwdPolicyOk = computed(() => isPasswordPolicyOk(forceNewPwd.value));
+const setupPwdStrength = computed(() => evalPasswordStrength(setupPassword.value));
+const setupPwdPolicyOk = computed(() => isPasswordPolicyOk(setupPassword.value));
 
 function stopCountdown(): void {
   if (countdownTimer !== null) {
@@ -155,6 +165,50 @@ watch(
   },
   { immediate: true },
 );
+
+async function onSetupSubmit(): Promise<void> {
+  if (rateLimitRemaining.value > 0 || submitting.value) return;
+  setupError.value = null;
+  clearAuthError();
+  if (!writeEnabled.value) {
+    setupError.value =
+      writeHint.value || '当前控制台为只读模式，请配置允许的 Origin 后再初始化';
+    return;
+  }
+  if (!setupToken.value.trim()) {
+    setupError.value = '请输入服务启动日志中的一次性 Setup Token';
+    return;
+  }
+  if (!setupUsername.value.trim()) {
+    setupError.value = '请输入管理员账号名';
+    return;
+  }
+  if (!setupPwdPolicyOk.value) {
+    setupError.value = '管理员密码至少 10 位，且需同时包含英文字母与数字';
+    return;
+  }
+  if (setupPassword.value !== setupConfirmPassword.value) {
+    setupError.value = '两次输入的密码不一致';
+    return;
+  }
+  try {
+    const info = await setupAdmin(
+      setupToken.value,
+      setupUsername.value,
+      setupPassword.value,
+    );
+    persistRememberedUsername(setupUsername.value.trim());
+    setupToken.value = '';
+    setupPassword.value = '';
+    setupConfirmPassword.value = '';
+    stopCountdown();
+    showToast(`管理员初始化完成，欢迎使用，${info.user.name}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 429 && err.retryAfter) {
+      startCountdown(err.retryAfter);
+    }
+  }
+}
 
 async function onLoginSubmit(): Promise<void> {
   if (rateLimitRemaining.value > 0 || submitting.value) return;
@@ -333,6 +387,162 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <!-- First-Visit Web Setup Card -->
+    <div v-else-if="setupRequired" id="setup-card" class="login-card">
+      <div class="login-card-body">
+        <div class="row items-start">
+          <div class="flex gap-2-5">
+            <div class="brand-mark brand-mark-lg">E</div>
+            <div class="stack-xs">
+              <div class="flex gap-1-5">
+                <span class="brand-name brand-name-lg">elk-mcp</span>
+                <StatusBadge mono>v{{ serverVersion }}</StatusBadge>
+              </div>
+              <span class="muted text-xs">ELK 日志与代码排障控制台</span>
+            </div>
+          </div>
+          <StatusBadge tone="warning" dot>待初始化</StatusBadge>
+        </div>
+
+        <div class="stack-xs">
+          <h1 class="login-title">首次使用 · 初始化管理员</h1>
+          <p class="muted text-sm">
+            从服务启动日志中获取一次性 Setup Token，设置管理员账号后自动登录并保存至统一配置文件。
+          </p>
+        </div>
+
+        <NoticeBanner tone="info">
+          <div class="stack-xs">
+            <span>查看服务端启动日志获取 Setup Token（或预配置 config/config.json）：</span>
+            <code class="mono text-xs">{{ SETUP_LOG_CMD }}</code>
+          </div>
+          <template #actions>
+            <button
+              type="button"
+              class="btn btn-sm"
+              @click="copyText(SETUP_LOG_CMD, '查看日志命令')"
+            >
+              复制
+            </button>
+          </template>
+        </NoticeBanner>
+
+        <NoticeBanner v-if="!writeEnabled" tone="warn">
+          <span>
+            {{ writeHint || '当前控制台为只读模式（Origin 写保护未就绪），请配置 config.json 的 http.admin_origin 或 ELK_DOMAIN 后重试。' }}
+          </span>
+        </NoticeBanner>
+
+        <NoticeBanner v-if="rateLimitRemaining > 0" tone="warn">
+          <span class="num">
+            尝试次数过多，已触发安全限流，请 {{ rateLimitRemaining }} 秒后重试。
+          </span>
+        </NoticeBanner>
+
+        <NoticeBanner v-else-if="setupError || authError" tone="error">
+          <span>{{ setupError || authError }}</span>
+        </NoticeBanner>
+
+        <form class="stack" @submit.prevent="onSetupSubmit">
+          <div class="field">
+            <label class="field-label" for="setup-token-input">一次性 Setup Token</label>
+            <div class="input-password-wrap">
+              <input
+                id="setup-token-input"
+                v-model="setupToken"
+                :type="showSetupToken ? 'text' : 'password'"
+                class="input-password"
+                autocomplete="one-time-code"
+                placeholder="粘贴服务启动日志中的 Setup Token"
+                :disabled="submitting"
+                required
+              />
+              <button
+                type="button"
+                class="input-password-toggle"
+                :aria-label="showSetupToken ? '隐藏 Token' : '显示 Token'"
+                @click="showSetupToken = !showSetupToken"
+              >
+                {{ showSetupToken ? '隐藏' : '显示' }}
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="setup-username-input">管理员账号</label>
+            <input
+              id="setup-username-input"
+              v-model="setupUsername"
+              type="text"
+              autocomplete="username"
+              placeholder="如 admin"
+              :disabled="submitting"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="setup-password-input">
+              管理员密码（至少 10 位，含字母与数字）
+            </label>
+            <input
+              id="setup-password-input"
+              v-model="setupPassword"
+              type="password"
+              autocomplete="new-password"
+              placeholder="设置管理员登录密码"
+              :disabled="submitting"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="setup-confirm-password">确认密码</label>
+            <input
+              id="setup-confirm-password"
+              v-model="setupConfirmPassword"
+              type="password"
+              autocomplete="new-password"
+              placeholder="再次输入密码"
+              :disabled="submitting"
+              required
+            />
+          </div>
+
+          <div class="row text-xs muted">
+            <span>
+              密码强度：
+              <strong :class="setupPwdStrength.toneClass">{{ setupPwdStrength.label }}</strong>
+              <span v-if="setupPassword && !setupPwdPolicyOk" class="text-warning">（需≥10位且含字母与数字）</span>
+            </span>
+            <span class="num">{{ setupPassword.length }} / 10+ 字符</span>
+          </div>
+
+          <button
+            id="setup-submit-btn"
+            type="submit"
+            class="btn btn-primary btn-lg-full num"
+            :disabled="submitting || rateLimitRemaining > 0 || !writeEnabled"
+          >
+            {{
+              rateLimitRemaining > 0
+                ? `请等待 ${rateLimitRemaining}s`
+                : submitting
+                  ? '正在初始化...'
+                  : '完成初始化并进入控制台'
+            }}
+          </button>
+        </form>
+      </div>
+
+      <div class="login-card-foot">
+        <span class="muted text-xs">初始化后自动写入统一配置并失效 Setup Token</span>
+        <button type="button" class="btn-link text-xs" @click="toggleTheme">
+          {{ theme === 'dark' ? '浅色主题' : '深色主题' }}
+        </button>
+      </div>
+    </div>
+
     <!-- Standard System Account + Password Login Card -->
     <div v-else id="login-card" class="login-card">
       <div class="login-card-body">
@@ -357,22 +567,6 @@ onBeforeUnmount(() => {
             请使用系统管理员账号与密码登录（不再使用 MCP Token）
           </p>
         </div>
-
-        <NoticeBanner v-if="!authConfigured" tone="warn">
-          <div class="stack-xs">
-            <span>尚未初始化系统管理员账号，请在部署服务器执行以下命令：</span>
-            <code class="mono text-xs">{{ INIT_PASSWORD_CMD }}</code>
-          </div>
-          <template #actions>
-            <button
-              type="button"
-              class="btn btn-sm"
-              @click="copyText(INIT_PASSWORD_CMD, '初始化命令')"
-            >
-              复制
-            </button>
-          </template>
-        </NoticeBanner>
 
         <NoticeBanner v-if="sessionExpiredReason" tone="warn">
           <span>{{ sessionExpiredReason }}</span>

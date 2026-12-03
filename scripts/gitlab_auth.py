@@ -32,6 +32,7 @@ import urllib.parse
 import urllib.request
 
 import elk_core as core
+import unified_config
 
 MODES = ("token", "oauth", "password")
 PROTOCOLS = ("auto", "ssh", "https")
@@ -61,25 +62,46 @@ def _secret(environ, name):
 
 
 def load(environ=None):
-    """GitLab 连接配置；未配置 ELK_GITLAB_URL 时返回 None。只做解析，不发请求。"""
+    """GitLab 连接配置；未配置 ELK_GITLAB_URL（或 config.json gitlab.url）时返回 None。只做解析，不发请求。"""
     environ = os.environ if environ is None else environ
-    url = (environ.get("ELK_GITLAB_URL") or "").rstrip("/")
+    ugit = unified_config.get_gitlab_section(environ)
+    env_url = (environ.get("ELK_GITLAB_URL") or "").rstrip("/")
+    url = env_url or str(ugit.get("url") or "").strip().rstrip("/")
     if not url:
         return None
-    cfg = {"url": url,
-           "token": _secret(environ, "ELK_GITLAB_TOKEN"),
-           "username": environ.get("ELK_GITLAB_USERNAME") or "",
-           "password": _secret(environ, "ELK_GITLAB_PASSWORD"),
-           "client_id": environ.get("ELK_GITLAB_CLIENT_ID") or "",
-           "client_secret": _secret(environ, "ELK_GITLAB_CLIENT_SECRET"),
-           "ca": os.path.expanduser(environ.get("ELK_GITLAB_CA_CERT") or ""),
-           "protocol": (environ.get("ELK_GITLAB_GIT_PROTOCOL") or "auto").lower(),
-           "ssh_key": os.path.expanduser(environ.get("ELK_GITLAB_SSH_KEY") or ""),
-           "cache": os.path.expanduser(environ.get("ELK_CODE_CACHE") or "~/.cache/elk-log-analysis"),
-           "source": "环境变量",   # API 凭据来源；自动检测后改为「git 凭据管理器」
-           "transport": None,      # 实际拉取协议，resolve_transport 之后确定
-           "detect": []}           # 自动检测过程，给人看
-    mode = (environ.get("ELK_GITLAB_AUTH") or "").lower()
+    from_unified = not env_url and bool(ugit.get("url"))
+    ucode = unified_config.get_code_section(environ)
+    cache_dir = os.path.expanduser(str(ucode.get("cache") or "").strip() or environ.get("ELK_CODE_CACHE") or "~/.cache/elk-log-analysis")
+    if from_unified:
+        cfg = {"url": url,
+               "token": str(ugit.get("token") or "").strip() or _secret(environ, "ELK_GITLAB_TOKEN"),
+               "username": str(ugit.get("username") or "").strip() or (environ.get("ELK_GITLAB_USERNAME") or ""),
+               "password": str(ugit.get("password") or "").strip() or _secret(environ, "ELK_GITLAB_PASSWORD"),
+               "client_id": str(ugit.get("client_id") or "").strip() or (environ.get("ELK_GITLAB_CLIENT_ID") or ""),
+               "client_secret": str(ugit.get("client_secret") or "").strip() or _secret(environ, "ELK_GITLAB_CLIENT_SECRET"),
+               "ca": os.path.expanduser(str(ugit.get("ca_cert") or "").strip() or (environ.get("ELK_GITLAB_CA_CERT") or "")),
+               "protocol": (str(ugit.get("git_protocol") or "").strip() or environ.get("ELK_GITLAB_GIT_PROTOCOL") or "auto").lower(),
+               "ssh_key": os.path.expanduser(str(ugit.get("ssh_key") or "").strip() or (environ.get("ELK_GITLAB_SSH_KEY") or "")),
+               "cache": cache_dir,
+               "source": "config.json",
+               "transport": None,
+               "detect": []}
+        mode = (str(ugit.get("auth") or "").strip() or environ.get("ELK_GITLAB_AUTH") or "").lower()
+    else:
+        cfg = {"url": url,
+               "token": _secret(environ, "ELK_GITLAB_TOKEN"),
+               "username": environ.get("ELK_GITLAB_USERNAME") or "",
+               "password": _secret(environ, "ELK_GITLAB_PASSWORD"),
+               "client_id": environ.get("ELK_GITLAB_CLIENT_ID") or "",
+               "client_secret": _secret(environ, "ELK_GITLAB_CLIENT_SECRET"),
+               "ca": os.path.expanduser(environ.get("ELK_GITLAB_CA_CERT") or ""),
+               "protocol": (environ.get("ELK_GITLAB_GIT_PROTOCOL") or "auto").lower(),
+               "ssh_key": os.path.expanduser(environ.get("ELK_GITLAB_SSH_KEY") or ""),
+               "cache": cache_dir,
+               "source": "环境变量",   # API 凭据来源；自动检测后改为「git 凭据管理器」
+               "transport": None,      # 实际拉取协议，resolve_transport 之后确定
+               "detect": []}           # 自动检测过程，给人看
+        mode = (environ.get("ELK_GITLAB_AUTH") or "").lower()
     if not mode:
         mode = "token" if cfg["token"] else ("password" if cfg["username"] and cfg["password"] else "auto")
     cfg["mode"] = mode

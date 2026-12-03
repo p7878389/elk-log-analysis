@@ -3,7 +3,7 @@
 # 或者不用 Caddy，改用 .env 中的 ELK_HTTP_CERT/ELK_HTTP_KEY 让服务直接提供 HTTPS。
 {$ELK_DOMAIN} {
 	encode gzip
-	reverse_proxy elk-mcp:8765 {
+	reverse_proxy elk-mcp:{$ELK_HTTP_PORT:8765} {
 		# 覆盖客户端可能伪造的 X-Real-IP，配合 ELK_HTTP_TRUSTED_PROXIES 防限流绕过
 		header_up X-Real-IP {remote_host}
 		# 长查询（大时间范围聚合）不被代理提前断开

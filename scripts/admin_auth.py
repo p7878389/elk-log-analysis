@@ -8,6 +8,7 @@ import time
 import urllib.parse
 
 import admin_users
+import unified_config
 
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -43,13 +44,14 @@ def resolve_admin_origins(http_mod, server_port=None, environ=None):
     """解析管理写接口允许的同源基准（绝不参考 Host 或 X-Forwarded-*）。
 
     优先级：
-      1. ELK_HTTP_ADMIN_ORIGIN（显式配置，逗号分隔可多个）
-      2. ELK_DOMAIN（推导 https://<ELK_DOMAIN>）
+      1. ELK_HTTP_ADMIN_ORIGIN / config.json http.admin_origin（显式配置，逗号分隔可多个）
+      2. ELK_DOMAIN / config.json http.domain（推导 https://<ELK_DOMAIN>）
       3. 仅回环监听（127.0.0.1 / localhost / ::1）时默认使用监听协议 + 回环地址 + 端口
       4. 非回环监听且未配置上述变量 → 空集合（管理 GET 只读可看，写接口一律 403）
     """
     env = os.environ if environ is None else environ
-    explicit = (env.get("ELK_HTTP_ADMIN_ORIGIN") or "").strip()
+    ucfg_http = unified_config.get_http_section(environ=env) if unified_config.is_enabled(environ=env) else {}
+    explicit = (env.get("ELK_HTTP_ADMIN_ORIGIN") or str(ucfg_http.get("admin_origin") or "")).strip()
     if explicit:
         keys, texts = set(), []
         for item in explicit.split(","):
@@ -60,7 +62,7 @@ def resolve_admin_origins(http_mod, server_port=None, environ=None):
                     texts.append(text)
         return {"keys": keys, "origins": texts, "source": "ELK_HTTP_ADMIN_ORIGIN",
                 "write_enabled": bool(keys), "hint": "" if keys else "ELK_HTTP_ADMIN_ORIGIN 格式无效"}
-    domain = (env.get("ELK_DOMAIN") or "").strip()
+    domain = (env.get("ELK_DOMAIN") or str(ucfg_http.get("domain") or "")).strip()
     if domain:
         cand = domain if "://" in domain else ("https://" + domain)
         key, text = normalize_origin(cand)
@@ -69,7 +71,7 @@ def resolve_admin_origins(http_mod, server_port=None, environ=None):
                     "write_enabled": True, "hint": ""}
     host = (getattr(http_mod, "HOST", "") or "").strip().lower()
     if host in LOOPBACK_HOSTS:
-        scheme = "https" if env.get("ELK_HTTP_CERT") else "http"
+        scheme = "https" if (env.get("ELK_HTTP_CERT") or ucfg_http.get("cert")) else "http"
         port = int(server_port or getattr(http_mod, "PORT", 8765))
         cands = [host]
         if host in ("127.0.0.1", "localhost"):
@@ -84,8 +86,8 @@ def resolve_admin_origins(http_mod, server_port=None, environ=None):
         return {"keys": keys, "origins": texts, "source": "loopback",
                 "write_enabled": True, "hint": ""}
     return {"keys": set(), "origins": [], "source": "unconfigured", "write_enabled": False,
-            "hint": "非回环监听且未配置 ELK_HTTP_ADMIN_ORIGIN（或 ELK_DOMAIN），当前管理控制台仅开放只读查询；"
-                    "请在 .env 中设置 ELK_HTTP_ADMIN_ORIGIN（如 https://elk-mcp.example.com）后重启服务。"}
+            "hint": "非回环监听且未配置 admin_origin / ELK_HTTP_ADMIN_ORIGIN（或 ELK_DOMAIN），当前管理控制台仅开放只读查询；"
+                    "请在 config.json 的 http.admin_origin（或 .env 的 ELK_HTTP_ADMIN_ORIGIN）中设置公开来源后生效。"}
 
 
 def _clean_ip(raw):
@@ -105,12 +107,16 @@ def _clean_ip(raw):
 
 def _trusted_networks(environ=None):
     env = os.environ if environ is None else environ
-    raw = (env.get("ELK_HTTP_TRUSTED_PROXIES") or "").strip()
+    raw_env = (env.get("ELK_HTTP_TRUSTED_PROXIES") or "").strip()
+    parts = [p.strip() for p in raw_env.split(",") if p.strip()]
+    if not parts and unified_config.is_enabled(environ=env):
+        tp = unified_config.get_http_section(environ=env).get("trusted_proxies")
+        if isinstance(tp, list):
+            parts = [str(p).strip() for p in tp if str(p).strip()]
+        elif isinstance(tp, str):
+            parts = [p.strip() for p in tp.split(",") if p.strip()]
     nets = []
-    for part in raw.split(","):
-        part = part.strip()
-        if not part:
-            continue
+    for part in parts:
         try:
             nets.append(ipaddress.ip_network(part, strict=False))
         except ValueError:
@@ -413,6 +419,9 @@ def check_write_origin(handler, http_mod, method, environ=None):
 
 def _tokens_writable_info(http_mod):
     path = getattr(http_mod, "TOKENS_FILE", "") or ""
+    ucfg_path = unified_config.config_path()
+    if ucfg_path and path and os.path.abspath(path) == ucfg_path:
+        return unified_config.storage_info()
     if not path:
         return {"writable": False, "path": "", "reason": "未设置 ELK_HTTP_TOKENS_FILE（当前仅使用环境变量）"}
     if os.path.exists(path):

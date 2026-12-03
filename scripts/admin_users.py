@@ -16,6 +16,7 @@ import threading
 import time
 
 import code_core as code
+import unified_config
 
 
 DEFAULT_SESSION_TTL = 28800
@@ -39,6 +40,8 @@ _PWD_ALL = _PWD_UPPER + _PWD_LOWER + _PWD_DIGITS
 
 _USERS_LOCK = threading.RLock()
 _SESSIONS_LOCK = threading.Lock()
+_SETUP_LOCK = threading.Lock()
+_SETUP_TOKEN_STATE = {"sha256": None, "plain": None, "path": None}
 _INITIALIZED_DBS = set()
 _LAST_CLEANUP = {}
 
@@ -67,6 +70,14 @@ def _chmod_0600(path):
 
 def get_session_ttl(environ=None):
     env = os.environ if environ is None else environ
+    if unified_config.is_enabled(environ=env):
+        http_cfg = unified_config.get_http_section(environ=env)
+        if http_cfg.get("admin_session_ttl") not in (None, ""):
+            try:
+                val = int(http_cfg["admin_session_ttl"])
+                return max(MIN_SESSION_TTL, min(MAX_SESSION_TTL, val))
+            except (TypeError, ValueError):
+                pass
     raw = (env.get("ELK_ADMIN_SESSION_TTL") or "").strip()
     if not raw:
         return DEFAULT_SESSION_TTL
@@ -195,6 +206,9 @@ def users_file_path(http_mod=None, environ=None):
     explicit = (env.get("ELK_ADMIN_USERS_FILE") or "").strip()
     if explicit:
         return os.path.expanduser(explicit)
+    ucfg = unified_config.config_path(environ=env)
+    if ucfg:
+        return ucfg
     tokens_file = ""
     if http_mod is not None:
         tokens_file = (getattr(http_mod, "TOKENS_FILE", "") or "").strip()
@@ -205,19 +219,28 @@ def users_file_path(http_mod=None, environ=None):
     return os.path.join(_cache_dir(env), "admin_users.json")
 
 
-def _read_users_file(path):
-    if not path or not os.path.isfile(path):
-        return []
-    with open(path, encoding="utf-8") as f:
-        doc = json.load(f)
-    raw_users = doc.get("users", []) if isinstance(doc, dict) else (doc if isinstance(doc, list) else [])
+def _using_unified_users(path, environ=None):
+    ucfg = unified_config.config_path(environ=environ)
+    return bool(ucfg and path and os.path.abspath(path) == ucfg)
+
+
+def _normalize_user_records(raw_users):
     out = []
+    mutated = False
     for item in raw_users:
         if not isinstance(item, dict):
             continue
         username = (item.get("username") or "").strip()
+        if not username:
+            continue
         pw_hash = item.get("password_hash") or ""
-        if not username or not pw_hash:
+        plain_pw = item.get("password")
+        if not pw_hash and isinstance(plain_pw, str) and plain_pw:
+            pw_hash = hash_password(plain_pw)
+            mutated = True
+        elif isinstance(plain_pw, str) and pw_hash:
+            mutated = True
+        if not pw_hash:
             continue
         out.append({
             "username": username,
@@ -230,10 +253,31 @@ def _read_users_file(path):
             "created_at": item.get("created_at") or "",
             "updated_at": item.get("updated_at") or "",
         })
+    return out, mutated
+
+
+def _read_users_file(path, environ=None):
+    if _using_unified_users(path, environ=environ):
+        if not path or not os.path.isfile(path):
+            return []
+        raw_users = unified_config.get_admin_users(environ=environ)
+        out, mutated = _normalize_user_records(raw_users)
+        if mutated and unified_config.storage_info(environ=environ)["writable"]:
+            unified_config.save_admin_users(out, environ=environ)
+        return out
+    if not path or not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    raw_users = doc.get("users", []) if isinstance(doc, dict) else (doc if isinstance(doc, list) else [])
+    out, _ = _normalize_user_records(raw_users)
     return out
 
 
-def _write_users_file(path, users):
+def _write_users_file(path, users, environ=None):
+    if _using_unified_users(path, environ=environ):
+        unified_config.save_admin_users(users, environ=environ)
+        return
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=parent, prefix=".admin_users.", suffix=".tmp")
@@ -259,11 +303,16 @@ def _write_users_file(path, users):
 
 
 def ensure_bootstrap(http_mod=None, environ=None):
-    """当 admin_users.json 尚不存在时，若环境变量配置了初始密码或哈希则自动落盘初始化。返回初始化的用户名或 None。"""
+    """当尚无已配置管理员时，若环境变量配置了初始密码或哈希则自动落盘初始化。返回初始化的用户名或 None。"""
     env = os.environ if environ is None else environ
     path = users_file_path(http_mod=http_mod, environ=env)
+    unified_mode = _using_unified_users(path, environ=env)
     with _USERS_LOCK:
-        if os.path.exists(path):
+        if unified_mode:
+            unified_config.ensure_migrated(environ=env)
+            if _read_users_file(path, environ=env):
+                return None
+        elif os.path.exists(path):
             return None
         pw_hash = (env.get("ELK_ADMIN_PASSWORD_HASH") or "").strip()
         pw_plain = env.get("ELK_ADMIN_PASSWORD") or ""
@@ -290,7 +339,7 @@ def ensure_bootstrap(http_mod=None, environ=None):
             "created_at": now_iso,
             "updated_at": now_iso,
         }
-        _write_users_file(path, [record])
+        _write_users_file(path, [record], environ=env)
         return username
 
 
@@ -316,7 +365,7 @@ def list_users(http_mod=None, environ=None):
     ensure_bootstrap(http_mod=http_mod, environ=env)
     path = users_file_path(http_mod=http_mod, environ=env)
     with _USERS_LOCK:
-        rows = _read_users_file(path)
+        rows = _read_users_file(path, environ=env)
     return [{
         "username": r["username"],
         "prod": r["prod"],
@@ -337,7 +386,7 @@ def has_configured_users(http_mod=None, environ=None):
     path = users_file_path(http_mod=http_mod, environ=env)
     with _USERS_LOCK:
         try:
-            rows = _read_users_file(path)
+            rows = _read_users_file(path, environ=env)
         except (OSError, ValueError):
             return False
     return any(not r["disabled"] for r in rows)
@@ -356,7 +405,7 @@ def get_user(username, http_mod=None, environ=None):
         return None
     with _USERS_LOCK:
         try:
-            rows = _read_users_file(path)
+            rows = _read_users_file(path, environ=env)
         except (OSError, ValueError):
             return None
         for r in rows:
@@ -384,7 +433,7 @@ def set_user_password(username, password=None, password_hash=None, prod=None, co
     path = users_file_path(http_mod=http_mod, environ=env)
     now_iso = _utc_now_iso()
     with _USERS_LOCK:
-        rows = _read_users_file(path) if os.path.exists(path) else []
+        rows = _read_users_file(path, environ=env) if os.path.exists(path) else []
         existing = next((r for r in rows if r["username"] == uname), None)
         if existing is not None:
             existing["password_hash"] = final_hash
@@ -408,7 +457,8 @@ def set_user_password(username, password=None, password_hash=None, prod=None, co
             }
             rows.append(record)
             result = dict(record)
-        _write_users_file(path, rows)
+        _write_users_file(path, rows, environ=env)
+    clear_setup_token(environ=env)
     try:
         revoke_all_sessions(uname, environ=env)
     except (sqlite3.Error, OSError):
@@ -426,11 +476,11 @@ def authenticate_password(username, password, http_mod=None, environ=None):
     path = users_file_path(http_mod=http_mod, environ=env)
     with _USERS_LOCK:
         try:
-            rows = _read_users_file(path)
+            rows = _read_users_file(path, environ=env)
         except (OSError, ValueError):
             return None, "unconfigured", "管理员账号配置无法读取，请联系运维排查"
     if not rows:
-        return None, "unconfigured", "尚未配置管理员账号，请设置 ELK_ADMIN_PASSWORD 或运行 admin-user set-password 初始化"
+        return None, "unconfigured", "尚未配置管理员账号，请使用启动日志中的 Setup Token 在页面初始化"
     uname = (username or "").strip()
     record = next((r for r in rows if r["username"] == uname), None)
     if record is None:
@@ -456,7 +506,7 @@ def change_password(username, current_password, new_password, keep_session_sha25
     with _USERS_LOCK:
         if not os.path.exists(path):
             return False, "管理员账号不存在"
-        rows = _read_users_file(path)
+        rows = _read_users_file(path, environ=env)
         record = next((r for r in rows if r["username"] == uname), None)
         if not record or record["disabled"]:
             return False, "管理员账号不存在或已停用"
@@ -465,7 +515,7 @@ def change_password(username, current_password, new_password, keep_session_sha25
         record["password_hash"] = hash_password(new_password)
         record["must_change_password"] = False
         record["updated_at"] = _utc_now_iso()
-        _write_users_file(path, rows)
+        _write_users_file(path, rows, environ=env)
     if keep_session_sha256:
         revoke_other_sessions(uname, keep_session_sha256, environ=env)
     else:
@@ -621,10 +671,136 @@ def revoke_all_sessions(username, environ=None):
         return cur.rowcount
 
 
+def _setup_token_file(environ=None):
+    return os.path.join(_cache_dir(environ), ".admin_setup_token")
+
+
+def _write_setup_digest(path, digest):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".setup_tok.", suffix=".tmp")
+    try:
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(digest + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        _chmod_0600(path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def ensure_setup_token(http_mod=None, environ=None):
+    """尚未配置管理员时生成一次性 Setup Token，返回明文供服务日志打印；已配置则返回 None。"""
+    env = os.environ if environ is None else environ
+    if has_configured_users(http_mod=http_mod, environ=env):
+        clear_setup_token(environ=env)
+        return None
+    preset = (env.get("ELK_ADMIN_SETUP_TOKEN") or "").strip()
+    token_path = _setup_token_file(env)
+    with _SETUP_LOCK:
+        if preset:
+            digest = _token_sha256(preset)
+            _SETUP_TOKEN_STATE.update(sha256=digest, plain=preset, path=token_path)
+            _write_setup_digest(token_path, digest)
+            return preset
+        if _SETUP_TOKEN_STATE["plain"] and _SETUP_TOKEN_STATE["path"] == token_path:
+            return _SETUP_TOKEN_STATE["plain"]
+        plain = secrets.token_urlsafe(24)
+        digest = _token_sha256(plain)
+        _SETUP_TOKEN_STATE.update(sha256=digest, plain=plain, path=token_path)
+        _write_setup_digest(token_path, digest)
+        return plain
+
+
+def clear_setup_token(environ=None):
+    env = os.environ if environ is None else environ
+    token_path = _setup_token_file(env)
+    with _SETUP_LOCK:
+        _SETUP_TOKEN_STATE.update(sha256=None, plain=None, path=None)
+        try:
+            if os.path.exists(token_path):
+                os.unlink(token_path)
+        except OSError:
+            pass
+
+
+def _verify_setup_token(candidate, environ=None):
+    if not isinstance(candidate, str) or not candidate.strip():
+        return False
+    env = os.environ if environ is None else environ
+    cand_digest = _token_sha256(candidate.strip())
+    preset = (env.get("ELK_ADMIN_SETUP_TOKEN") or "").strip()
+    if preset and hmac.compare_digest(_token_sha256(preset), cand_digest):
+        return True
+    token_path = _setup_token_file(env)
+    expected = None
+    if _SETUP_TOKEN_STATE["sha256"] and _SETUP_TOKEN_STATE["path"] == token_path:
+        expected = _SETUP_TOKEN_STATE["sha256"]
+    elif os.path.isfile(token_path):
+        try:
+            expected = open(token_path, encoding="utf-8").read().strip()
+        except OSError:
+            expected = None
+    if not expected:
+        return False
+    return hmac.compare_digest(expected, cand_digest)
+
+
+def complete_initial_setup(setup_token, username, password, http_mod=None, environ=None):
+    """校验一次性 Setup Token 并完成首个管理员账号初始化。返回 (status_code, err_msg, user_dict)。"""
+    env = os.environ if environ is None else environ
+    with _USERS_LOCK:
+        if has_configured_users(http_mod=http_mod, environ=env):
+            return "already_configured", "管理员账号已初始化，请直接登录", None
+        with _SETUP_LOCK:
+            if not _verify_setup_token(setup_token, environ=env):
+                return "invalid_token", "初始化令牌无效，请核对服务启动日志中的 Setup Token", None
+        u_err = validate_username(username)
+        if u_err:
+            return "invalid_input", u_err, None
+        p_err = validate_password_policy(password)
+        if p_err:
+            return "invalid_input", p_err, None
+        uname = username.strip()
+        path = users_file_path(http_mod=http_mod, environ=env)
+        now_iso = _utc_now_iso()
+        record = {
+            "username": uname,
+            "password_hash": hash_password(password),
+            "session_version": secrets.token_hex(16),
+            "prod": True,
+            "code": True,
+            "disabled": False,
+            "must_change_password": False,
+            "created_at": now_iso,
+            "updated_at": now_iso,
+        }
+        try:
+            existing_rows = _read_users_file(path, environ=env) if os.path.exists(path) else []
+            rows = [r for r in existing_rows if r["username"] != uname] + [record]
+            _write_users_file(path, rows, environ=env)
+        except (OSError, ValueError) as exc:
+            return "storage_error", "保存管理员配置失败：%s" % exc, None
+        clear_setup_token(environ=env)
+        return "ok", None, _to_auth_user(record, auth_mode="session")
+
+
 def reset_runtime_state():
     with _SESSIONS_LOCK:
         _INITIALIZED_DBS.clear()
         _LAST_CLEANUP.clear()
+    with _SETUP_LOCK:
+        _SETUP_TOKEN_STATE.update(sha256=None, plain=None, path=None)
     LOGIN_RATE_LIMITER.reset()
 
 
