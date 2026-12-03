@@ -1,9 +1,14 @@
 """总览的后台快照、采集任务和服务运行状态。"""
+from contextlib import closing, nullcontext
 import os
+import pathlib
+import sqlite3
 from admin_storage import collect as _collect_storage_snapshot
 import threading
 import time
 from datetime import datetime
+import admin_members
+import admin_tasks
 import code_core as code
 import diag
 import elk_core as core
@@ -19,6 +24,12 @@ def _collect_calls_24h_snapshot():
         "coverage": res["coverage"],
         "summary": res["summary"],
         "by_cat": res["by_cat"][:6],
+        "by_tool": res["by_tool"][:8],
+        "by_user": res["by_user"][:8],
+        "by_env": res["by_env"][:8],
+        "latency_buckets": res["latency_buckets"],
+        "trend": res["trend"],
+        "slow_calls": res["slow_calls"][:8],
         "recent_incidents": res["recent_incidents"][:10],
     }
 
@@ -179,6 +190,19 @@ class SnapshotManager:
                         counts[st] = counts.get(st, 0) + 1
                     counts["total"] = len(kept)
                     new_data["worktree_counts"] = counts
+                    new_data["expired_count"] = sum(1 for w in kept if w.get("expired"))
+                    new_data["reclaimable_bytes"] = sum(w.get("size", 0) for w in kept if w.get("expired"))
+                    new_data["top_worktrees"] = [
+                        {
+                            "name": w.get("name"),
+                            "size": w.get("size", 0),
+                            "state": w.get("state"),
+                            "kind": w.get("kind"),
+                            "idle_days": round(w.get("idle_days", 0), 1),
+                            "expired": bool(w.get("expired")),
+                        }
+                        for w in kept[:5]
+                    ]
                     slot["data"] = new_data
             slot["collected_ts"] = 0.0
             if slot["refreshing"]:
@@ -200,6 +224,84 @@ def _unified_cert():
         return bool(unified_config.is_enabled() and unified_config.get_http_settings().get("cert"))
     except ImportError:
         return False
+
+
+def _lightweight_members_summary(http_mod):
+    empty = {"total": 0, "enabled": 0, "disabled": 0, "prod": 0, "code": 0, "admin": 0}
+    store = getattr(http_mod, "TOKENS", None)
+    if store is None:
+        return empty
+    try:
+        lock = getattr(store, "lock", None)
+        with lock if lock is not None else nullcontext():
+            try:
+                doc, other = admin_members.sources(http_mod)
+                records = [r for r, _ in other] + list(admin_members.rows(doc) or [])
+            except (AttributeError, OSError, ValueError, TypeError, KeyError):
+                items = getattr(store, "items", None)
+                if not isinstance(items, (list, tuple)):
+                    return empty
+                records = list(items)
+    except Exception:  # noqa: BLE001
+        return empty
+
+    total = enabled = disabled = prod = code_cnt = admin_cnt = 0
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        fl = admin_members.flags(r)
+        total += 1
+        if fl["disabled"]:
+            disabled += 1
+        else:
+            enabled += 1
+            if fl["prod"]:
+                prod += 1
+            if fl["code"]:
+                code_cnt += 1
+            if fl["admin"]:
+                admin_cnt += 1
+    return {
+        "total": total,
+        "enabled": enabled,
+        "disabled": disabled,
+        "prod": prod,
+        "code": code_cnt,
+        "admin": admin_cnt,
+    }
+
+
+def _lightweight_tasks_summary():
+    empty = {"running": 0, "queued": 0, "success_24h": 0, "failed_24h": 0}
+    try:
+        path = admin_tasks._db_path()
+    except (OSError, ValueError, code.core.ElkError):
+        return empty
+    if not path or not os.path.isfile(path):
+        return empty
+    cutoff = time.time() - 86400
+    uri = pathlib.Path(os.path.abspath(path)).as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as db:
+            row = db.execute(
+                """SELECT
+                    COALESCE(SUM(CASE WHEN status='running' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status='success' AND created >= ? THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status='failed' AND created >= ? THEN 1 ELSE 0 END), 0)
+                FROM tasks""",
+                (cutoff, cutoff),
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return empty
+    if not row:
+        return empty
+    return {
+        "running": int(row[0] or 0),
+        "queued": int(row[1] or 0),
+        "success_24h": int(row[2] or 0),
+        "failed_24h": int(row[3] or 0),
+    }
 
 
 def _lightweight_server_info(http_mod, server_port=None):
@@ -265,4 +367,6 @@ def _lightweight_server_info(http_mod, server_port=None):
                 "lease_sec": ccfg["lease"],
             },
         },
+        "members_summary": _lightweight_members_summary(http_mod),
+        "tasks_summary": _lightweight_tasks_summary(),
     }

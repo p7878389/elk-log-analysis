@@ -83,6 +83,7 @@ const fromAudit = ref(false);
 const traceHandoff = ref<WorkbenchTraceHandoff | null>(null);
 const locateHandoff = ref<WorkbenchLocateHandoff | null>(null);
 const tokenReveal = ref<DrawerPayloadMap['token-reveal'] | null>(null);
+const bigScreenMode = ref(false);
 
 const shellMeta = reactive<ShellLiveMeta>({
   overviewOk: null,
@@ -96,6 +97,28 @@ const shellMeta = reactive<ShellLiveMeta>({
 });
 
 let hashListenerBound = false;
+let fullscreenListenerBound = false;
+
+function setBigScreenMode(v: boolean): void {
+  bigScreenMode.value = v;
+  if (typeof document === 'undefined') return;
+  if (v) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+  }
+}
+
+function toggleBigScreen(): void {
+  setBigScreenMode(!bigScreenMode.value);
+}
+
+function handleFullscreenChange(): void {
+  if (typeof document === 'undefined') return;
+  if (!document.fullscreenElement && bigScreenMode.value) {
+    bigScreenMode.value = false;
+  }
+}
 
 function buildCurrentHash(): string {
   const page = currentPage.value;
@@ -154,6 +177,9 @@ function syncHashFromWindow(): void {
       tokenReveal.value = null;
     }
   }
+  if (parsed.page !== 'overview' && bigScreenMode.value) {
+    setBigScreenMode(false);
+  }
 }
 
 export function useNav() {
@@ -162,6 +188,10 @@ export function useNav() {
   if (!hashListenerBound && typeof window !== 'undefined') {
     hashListenerBound = true;
     window.addEventListener('hashchange', syncHashFromWindow);
+  }
+  if (!fullscreenListenerBound && typeof document !== 'undefined') {
+    fullscreenListenerBound = true;
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
   }
 
   function navigate(
@@ -180,6 +210,10 @@ export function useNav() {
 
     if (page !== 'system' || (opts?.systemTab && opts.systemTab !== 'members')) {
       tokenReveal.value = null;
+    }
+
+    if (page !== 'overview' && bigScreenMode.value) {
+      setBigScreenMode(false);
     }
 
     currentPage.value = page;
@@ -310,6 +344,9 @@ export function useNav() {
     locateHandoff: readonly(locateHandoff),
     tokenReveal: readonly(tokenReveal),
     shellMeta: readonly(shellMeta),
+    bigScreenMode: readonly(bigScreenMode),
+    setBigScreenMode,
+    toggleBigScreen,
     navigate,
     setWorkbenchMode,
     setWorkbenchAdvTab,

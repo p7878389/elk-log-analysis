@@ -271,14 +271,31 @@ def query_call_logs(days=7, hours=None, since=None, until=None, user=None, tool=
 
     # 聚合统计基于 in_window（如果带过滤条件则给出 filtered 的总数）
     total = len(in_window)
-    fails = [r for r in in_window if not r.get("ok")]
-    ok_cnt = total - len(fails)
-    ms_list = [int(r.get("ms") or 0) for r in in_window]
-    healed_total = sum(len(r.get("healed") or []) for r in in_window)
+    fail_cnt = 0
+    ms_list = []
+    healed_total = 0
+    prod_calls = 0
 
     by_tool = {}
     by_cat = {}
     by_user = {}
+    by_env = {}
+    lat_lt_500 = 0
+    lat_500_2s = 0
+    lat_2s_10s = 0
+    lat_gt_10s = 0
+    slow_calls_all = []
+    recent_incidents = []
+    trend_buckets = {}
+    hourly = False
+    effective_start = None
+    trend_fmt = "%Y-%m-%d"
+    if in_window:
+        effective_start = max(since_dt, _parse_iso(earliest_ts) or since_dt)
+        req_span_sec = max(1, (until_dt - since_dt).total_seconds())
+        hourly = req_span_sec <= 48 * 3600
+        trend_fmt = "%m-%d %H:00" if hourly else "%Y-%m-%d"
+
     # 读取配置用于标识生产环境名
     prod_envs = set()
     try:
@@ -292,60 +309,123 @@ def query_call_logs(days=7, hours=None, since=None, until=None, user=None, tool=
         pass
 
     for r in in_window:
+        ms = int(r.get("ms") or 0)
+        ms_list.append(ms)
+        if ms < 500:
+            lat_lt_500 += 1
+        elif ms < 2000:
+            lat_500_2s += 1
+        elif ms < 10000:
+            lat_2s_10s += 1
+        else:
+            lat_gt_10s += 1
+        if ms > 20000:
+            slow_calls_all.append(r)
+
+        healed = r.get("healed") or []
+        healed_total += len(healed)
+        is_ok = bool(r.get("ok"))
+        if not is_ok:
+            fail_cnt += 1
+        if (not is_ok) or healed:
+            recent_incidents.append(r)
+
         tname = r.get("tool") or "unknown"
         tb = by_tool.setdefault(tname, {"tool": tname, "total": 0, "fail": 0, "ms_sum": 0})
         tb["total"] += 1
-        tb["ms_sum"] += int(r.get("ms") or 0)
-        if not r.get("ok"):
+        tb["ms_sum"] += ms
+        if not is_ok:
             tb["fail"] += 1
             cname = r.get("cat") or "other"
             cb = by_cat.setdefault(cname, {"cat": cname, "count": 0})
             cb["count"] += 1
+
+        raw_env = r.get("env") or ""
+        ename = raw_env or "(未指定)"
+        is_prod_env = bool(raw_env and raw_env in prod_envs)
+        eb = by_env.setdefault(ename, {"env": ename, "total": 0, "fail": 0, "ms_sum": 0, "production": is_prod_env})
+        eb["total"] += 1
+        eb["ms_sum"] += ms
+        if not is_ok:
+            eb["fail"] += 1
+
+        is_prod_call = is_prod_env or r.get("cat") == "prod_guard"
+        if is_prod_call:
+            prod_calls += 1
+
         uname = r.get("user") or "(stdio/未具名)"
         ub = by_user.setdefault(uname, {"user": uname, "total": 0, "fail": 0, "prod_calls": 0, "last_ts": ""})
         ub["total"] += 1
-        if not r.get("ok"):
+        if not is_ok:
             ub["fail"] += 1
-        if (r.get("env") or "") in prod_envs or r.get("cat") == "prod_guard":
+        if is_prod_call:
             ub["prod_calls"] += 1
         if r.get("ts", "") > ub["last_ts"]:
             ub["last_ts"] = r.get("ts", "")
 
+        dt = _parse_iso(r["ts"])
+        if dt:
+            tkey = dt.strftime(trend_fmt)
+            tbucket = trend_buckets.setdefault(tkey, {"bucket": tkey, "total": 0, "fail": 0, "ms_sum": 0})
+            tbucket["total"] += 1
+            tbucket["ms_sum"] += ms
+            if not is_ok:
+                tbucket["fail"] += 1
+
+    ok_cnt = total - fail_cnt
     tool_rows = sorted(
         ({"tool": v["tool"], "total": v["total"], "fail": v["fail"],
           "avg_ms": int(v["ms_sum"] / v["total"]) if v["total"] else 0}
          for v in by_tool.values()),
         key=lambda x: -x["total"],
     )
+    env_rows = sorted(
+        ({"env": v["env"], "total": v["total"], "fail": v["fail"],
+          "avg_ms": int(v["ms_sum"] / v["total"]) if v["total"] else 0,
+          "production": v["production"]}
+         for v in by_env.values()),
+        key=lambda x: -x["total"],
+    )[:12]
+    latency_buckets = [
+        {"key": "lt_500", "label": "<500ms", "count": lat_lt_500},
+        {"key": "500_2s", "label": "0.5-2s", "count": lat_500_2s},
+        {"key": "2s_10s", "label": "2-10s", "count": lat_2s_10s},
+        {"key": "gt_10s", "label": ">10s", "count": lat_gt_10s},
+    ]
     cat_rows = sorted(by_cat.values(), key=lambda x: -x["count"])
     user_rows = sorted(by_user.values(), key=lambda x: -x["total"])
-    slow_calls = sorted([r for r in in_window if int(r.get("ms") or 0) > 20000],
-                        key=lambda r: -int(r.get("ms") or 0))[:10]
+    slow_calls = sorted(slow_calls_all, key=lambda r: -int(r.get("ms") or 0))[:10]
 
     # 趋势桶：仅覆盖有效范围（不把被轮转截断或早于 earliest_ts 的日期伪造为 0）
     trend = []
     if in_window:
-        effective_start = max(since_dt, _parse_iso(earliest_ts) or since_dt)
-        span_sec = max(1, (until_dt - effective_start).total_seconds())
-        hourly = span_sec <= 48 * 3600
-        fmt = "%m-%d %H:00" if hourly else "%Y-%m-%d"
-        buckets = {}
-        for r in in_window:
-            dt = _parse_iso(r["ts"])
-            if not dt:
-                continue
-            key = dt.strftime(fmt)
-            b = buckets.setdefault(key, {"bucket": key, "total": 0, "fail": 0})
-            b["total"] += 1
-            if not r.get("ok"):
-                b["fail"] += 1
-        trend = [buckets[k] for k in sorted(buckets)]
+        def _trend_row(key, b=None):
+            if not b:
+                return {"bucket": key, "total": 0, "ok": 0, "fail": 0, "avg_ms": 0}
+            tot = b["total"]
+            fail = b["fail"]
+            return {
+                "bucket": key,
+                "total": tot,
+                "ok": tot - fail,
+                "fail": fail,
+                "avg_ms": int(b["ms_sum"] / tot) if tot else 0,
+            }
+
+        if hourly:
+            cur = effective_start.replace(minute=0, second=0, microsecond=0)
+            end_hour = until_dt.replace(minute=0, second=0, microsecond=0)
+            while cur <= end_hour:
+                k = cur.strftime(trend_fmt)
+                trend.append(_trend_row(k, trend_buckets.get(k)))
+                cur += timedelta(hours=1)
+        else:
+            trend = [_trend_row(k, trend_buckets[k]) for k in sorted(trend_buckets)]
 
     filtered.sort(key=lambda r: r.get("ts", ""), reverse=True)
     page = max(1, page)
     page_size = max(1, min(200, page_size))
     offset = (page - 1) * page_size
-    recent_incidents = [r for r in in_window if (not r.get("ok")) or r.get("healed")]
     recent_incidents.sort(key=lambda r: r.get("ts", ""), reverse=True)
 
     items = filtered[offset:offset + page_size]
@@ -372,15 +452,21 @@ def query_call_logs(days=7, hours=None, since=None, until=None, user=None, tool=
         "summary": {
             "total": total,
             "ok": ok_cnt,
-            "fail": len(fails),
-            "fail_rate": round(100.0 * len(fails) / total, 1) if total else 0.0,
+            "fail": fail_cnt,
+            "fail_rate": round(100.0 * fail_cnt / total, 1) if total else 0.0,
             "avg_ms": int(sum(ms_list) / total) if total else 0,
+            "p50_ms": _percentile(ms_list, 0.50),
             "p95_ms": _percentile(ms_list, 0.95),
+            "p99_ms": _percentile(ms_list, 0.99),
+            "active_users": len(by_user),
+            "prod_calls": prod_calls,
             "healed_total": healed_total,
         },
         "by_tool": tool_rows[:20],
         "by_cat": cat_rows,
         "by_user": user_rows[:user_limit],
+        "by_env": env_rows,
+        "latency_buckets": latency_buckets,
         "slow_calls": slow_calls,
         "trend": trend,
         "recent_incidents": recent_incidents[:10],
