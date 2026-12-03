@@ -108,6 +108,55 @@ class TokenRevealBrowserTests(unittest.TestCase):
         self.page.go_forward()
         self.assert_members_without_token()
 
+    def test_copy_fallback_when_clipboard_unavailable_or_rejected(self):
+        self.open_saved_token()
+        self.page.evaluate("""() => {
+            window.__cspViolations = [];
+            document.addEventListener('securitypolicyviolation', (e) => {
+                window.__cspViolations.push(e.violatedDirective || e.effectiveDirective || 'csp');
+            });
+            window.__execCopies = [];
+            const origExec = document.execCommand.bind(document);
+            document.execCommand = (cmd, ...rest) => {
+                if (cmd === 'copy') {
+                    const active = document.activeElement;
+                    const text = active && 'value' in active ? active.value : String(window.getSelection() || '');
+                    const ok = origExec(cmd, ...rest);
+                    window.__execCopies.push({ text, ok });
+                    return ok;
+                }
+                return origExec(cmd, ...rest);
+            };
+            Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+            Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+        }""")
+        self.page.get_by_role("button", name="复制完整 Token").click()
+        expect(self.page.locator(".toast")).to_contain_text("已复制完整 Token")
+        expect(self.page.locator(".clipboard-copy-proxy")).to_have_count(0)
+        res = self.page.evaluate("() => ({ copies: window.__execCopies, csp: window.__cspViolations })")
+        self.assertEqual(res["csp"], [])
+        self.assertEqual(len(res["copies"]), 1)
+        self.assertTrue(res["copies"][0]["ok"])
+        self.assertEqual(res["copies"][0]["text"], self.token)
+
+        # Also verify fallback when navigator.clipboard.writeText exists but rejects
+        self.page.evaluate("""() => {
+            Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+            Object.defineProperty(navigator, 'clipboard', {
+                value: {
+                    writeText: () => Promise.reject(new DOMException('denied', 'NotAllowedError')),
+                },
+                configurable: true,
+            });
+        }""")
+        self.page.get_by_role("button", name="复制完整 Token").click()
+        expect(self.page.locator(".toast")).to_contain_text("已复制完整 Token")
+        res2 = self.page.evaluate("() => ({ copies: window.__execCopies, csp: window.__cspViolations })")
+        self.assertEqual(res2["csp"], [])
+        self.assertEqual(len(res2["copies"]), 2)
+        self.assertTrue(res2["copies"][1]["ok"])
+        self.assertEqual(res2["copies"][1]["text"], self.token)
+
 
 if __name__ == "__main__":
     unittest.main()
