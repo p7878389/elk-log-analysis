@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { ApiError, createToken, formatApiError, patchToken } from '@/api/client';
 import NoticeBanner from '@/components/ui/NoticeBanner.vue';
 import SlideDrawer from '@/components/ui/SlideDrawer.vue';
@@ -31,6 +31,16 @@ const disabled = ref(false);
 const submitting = ref(false);
 const formError = ref<string | null>(null);
 const conflictDetected = ref(false);
+const anchorRef = ref<HTMLElement | null>(null);
+
+watch(formError, async (msg) => {
+  if (!msg) return;
+  await nextTick();
+  const body = anchorRef.value?.closest('.drawer-body');
+  if (body instanceof HTMLElement) {
+    body.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+});
 
 const member = computed(() => props.payload.member ?? null);
 const isEdit = computed(() => Boolean(member.value));
@@ -169,6 +179,8 @@ async function handleSubmit(): Promise<void> {
     @close="emit('close')"
     @back="emit('back')"
   >
+    <div ref="anchorRef" />
+
     <NoticeBanner v-if="formError" tone="error">
       <span>{{ formError }}</span>
       <template v-if="conflictDetected" #actions>

@@ -19,10 +19,20 @@ const PAGE_TITLES: Record<NavPage, { title: string; fallbackSub: string }> = {
 };
 
 const { user } = useAuth();
-const { currentPage, shellMeta } = useNav();
+const { currentPage, openOpLog, shellMeta } = useNav();
 const { activeCount, hasActive } = useTasks();
 const { theme, toggleTheme } = useTheme();
 const { openTasksDrawer } = useDrawer();
+
+const gitnexusDotTone = computed(() => {
+  if (!shellMeta.gitnexusEnabled) return 'muted' as const;
+  return shellMeta.gitnexusOnline ? ('success' as const) : ('error' as const);
+});
+
+const gitnexusLabel = computed(() => {
+  if (!shellMeta.gitnexusEnabled) return 'GitNexus 未启用';
+  return shellMeta.gitnexusOnline ? 'GitNexus 在线' : 'GitNexus 离线';
+});
 
 const popoverOpen = ref(false);
 const menuContainer = ref<HTMLElement | null>(null);
@@ -82,6 +92,16 @@ onBeforeUnmount(() => {
     </div>
 
     <div ref="menuContainer" class="topbar-right">
+      <button
+        type="button"
+        class="btn btn-sm mobile-gitnexus-btn"
+        title="点击查看托管 GitNexus 进程日志"
+        @click="openOpLog('gitnexus-mcp.log')"
+      >
+        <StatusDot :tone="gitnexusDotTone" />
+        <span>{{ gitnexusLabel }}</span>
+      </button>
+
       <button
         id="tasks-trigger"
         type="button"

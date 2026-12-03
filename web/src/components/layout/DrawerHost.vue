@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { useDrawer } from '@/composables/useDrawer';
 import { CallDetailDrawer } from '@/views/audit';
@@ -33,6 +33,27 @@ const isWideDrawer = computed(() =>
   Boolean(current.value && WIDE_DRAWER_TYPES.has(current.value.type)),
 );
 
+const drawerRef = ref<HTMLElement | null>(null);
+let lastFocusedEl: HTMLElement | null = null;
+
+watch(isOpen, async (open) => {
+  if (typeof document === 'undefined') return;
+  if (open) {
+    lastFocusedEl =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    await nextTick();
+    if (drawerRef.value && !drawerRef.value.contains(document.activeElement)) {
+      drawerRef.value.focus();
+    }
+  } else if (lastFocusedEl) {
+    const prev = lastFocusedEl;
+    lastFocusedEl = null;
+    if (prev.isConnected) {
+      prev.focus();
+    }
+  }
+});
+
 function onBackdropClick(e: MouseEvent): void {
   if (e.target === e.currentTarget) {
     close();
@@ -64,13 +85,18 @@ onBeforeUnmount(() => {
     id="drawer-backdrop"
     class="drawer-backdrop"
     :class="{ open: isOpen }"
+    :aria-hidden="!isOpen"
+    :inert="!isOpen"
     @click="onBackdropClick"
   >
     <aside
+      ref="drawerRef"
       class="drawer"
       :class="{ 'drawer-wide': isWideDrawer }"
       role="dialog"
       aria-modal="true"
+      aria-label="详情操作抽屉"
+      tabindex="-1"
     >
       <TasksDrawer
         v-if="current?.type === 'tasks'"

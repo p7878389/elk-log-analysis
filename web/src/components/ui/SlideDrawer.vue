@@ -60,6 +60,8 @@ function onBackdropClick(e: MouseEvent): void {
     v-else
     class="drawer-backdrop"
     :class="{ open }"
+    :aria-hidden="!open"
+    :inert="!open"
     @click="onBackdropClick"
   >
     <aside class="drawer" role="dialog" aria-modal="true" :aria-label="title">

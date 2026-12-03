@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { formatApiError, invokeAdminTool } from '@/api/client';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CodeViewer from '@/components/ui/CodeViewer.vue';
@@ -66,6 +66,38 @@ const searchError = ref<string | null>(null);
 const result = ref<ElkSearchToolResult | null>(null);
 const lastEnv = ref('');
 const expandedIdx = ref<number | null>(null);
+const queryInputRef = ref<HTMLInputElement | null>(null);
+
+function filterByHost(hostName: string): void {
+  host.value = hostName;
+  showAdvFilters.value = true;
+  showToast(`已填入 Host 筛选条件：${hostName}`);
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function onGlobalKeydown(e: KeyboardEvent): void {
+  if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (isEditableTarget(e.target)) return;
+  const input = queryInputRef.value;
+  if (!input || !input.offsetParent) return;
+  e.preventDefault();
+  input.focus();
+  input.select();
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', onGlobalKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onGlobalKeydown);
+});
 
 const advActiveCount = computed(() => {
   let count = 0;
@@ -238,10 +270,13 @@ async function runSearch(overrides?: {
           <AppIcon name="search" size="sm" />
         </span>
         <input
+          ref="queryInputRef"
           v-model="query"
           type="text"
           class="mono"
-          placeholder="输入关键词或 Lucene 查询..."
+          placeholder="输入关键词或 Lucene 查询（按 / 聚焦）..."
+          @keydown.ctrl.enter.prevent="runSearch()"
+          @keydown.meta.enter.prevent="runSearch()"
         />
       </div>
 
@@ -463,11 +498,23 @@ async function runSearch(overrides?: {
             </div>
           </div>
 
-          <div class="mono wb-log-msg">
+          <div
+            class="mono wb-log-msg"
+            :class="{ 'wb-log-msg-collapsed': expandedIdx !== idx }"
+          >
             {{ row.message || '（空消息）' }}
           </div>
 
           <div v-if="expandedIdx === idx" class="stack-sm mt-1 w-full" @click.stop>
+            <div v-if="row.host" class="flex">
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                @click="filterByHost(row.host)"
+              >
+                仅看该 Host ({{ row.host }})
+              </button>
+            </div>
             <div v-if="row.stack" class="stack-xs">
               <div class="row">
                 <span class="muted text-xs font-medium">异常堆栈</span>
@@ -527,6 +574,13 @@ async function runSearch(overrides?: {
   color: var(--fg-secondary);
   word-break: break-word;
   white-space: pre-wrap;
+}
+
+.wb-log-msg-collapsed {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
 }
 
 .wb-note-text {

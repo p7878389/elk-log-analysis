@@ -497,7 +497,7 @@ async function runCodeServices(): Promise<void> {
     </div>
 
     <!-- 1. Agg (elk_agg) -->
-    <div v-if="workbenchAdvTab === 'agg'" class="stack">
+    <div v-show="workbenchAdvTab === 'agg'" class="stack">
       <form class="search-bar" @submit.prevent="runAgg">
         <select
           aria-label="ELK 环境"
@@ -707,7 +707,7 @@ async function runCodeServices(): Promise<void> {
     </div>
 
     <!-- 2. Indices & Fields -->
-    <div v-else-if="workbenchAdvTab === 'indices'" class="stack">
+    <div v-show="workbenchAdvTab === 'indices'" class="stack">
       <form class="search-bar" @submit.prevent="loadIndices">
         <select
           aria-label="ELK 环境"
@@ -846,7 +846,7 @@ async function runCodeServices(): Promise<void> {
     </div>
 
     <!-- 3. Read-Only Query DSL -->
-    <div v-else-if="workbenchAdvTab === 'dsl'" class="stack">
+    <div v-show="workbenchAdvTab === 'dsl'" class="stack">
       <section class="panel panel-pad stack">
         <div class="row">
           <div class="flex">
@@ -899,6 +899,8 @@ async function runCodeServices(): Promise<void> {
           rows="9"
           class="mono"
           aria-label="Query DSL JSON"
+          @keydown.ctrl.enter.prevent="runDsl"
+          @keydown.meta.enter.prevent="runDsl"
         />
 
         <NoticeBanner v-if="parsedDsl.error" tone="error">
@@ -933,7 +935,7 @@ async function runCodeServices(): Promise<void> {
     </div>
 
     <!-- 4. Service Mapping Test (code_services) -->
-    <div v-else class="stack">
+    <div v-show="workbenchAdvTab === 'services'" class="stack">
       <section class="panel panel-pad stack">
         <div class="row">
           <h2>Pod / 服务名映射测试 (code_services)</h2>

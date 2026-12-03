@@ -270,12 +270,12 @@ body {
   position: relative;
 }
 
-/* Main Content Container (Full-width fluid desktop layout) */
+/* Main Content Container (Bounded comfortable reading width on ultra-wide monitors) */
 .main {
   flex: 1;
   width: 100%;
-  max-width: none;
-  margin: 0;
+  max-width: 1640px;
+  margin: 0 auto;
   padding: 20px 24px 36px;
   display: flex;
   flex-direction: column;
@@ -1184,13 +1184,16 @@ tbody tr.row-highlight {
   display: flex;
   justify-content: flex-end;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.18s ease;
+  transition: opacity 0.18s ease, visibility 0s linear 0.18s;
 }
 
 .drawer-backdrop.open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+  transition: opacity 0.18s ease, visibility 0s linear 0s;
 }
 
 .drawer {
@@ -1255,13 +1258,16 @@ tbody tr.row-highlight {
   justify-content: center;
   padding: 16px;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.15s ease;
+  transition: opacity 0.15s ease, visibility 0s linear 0.15s;
 }
 
 .modal-backdrop.open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
+  transition: opacity 0.15s ease, visibility 0s linear 0s;
 }
 
 .modal {
@@ -1685,9 +1691,13 @@ tbody tr.row-highlight {
 
 /* Write-origin read-only banner */
 .shell-banner {
-  margin: 14px 24px 0;
-  max-width: none;
+  margin: 14px auto 0;
+  max-width: 1592px;
   width: calc(100% - 48px);
+}
+
+.mobile-gitnexus-btn {
+  display: none;
 }
 
 /* Utility classes (eliminates inline style attributes for strict CSP style-src 'self') */
@@ -1774,6 +1784,8 @@ tbody tr.row-highlight {
   .nav-item { width: auto; white-space: nowrap; }
   .sidebar-foot { display: none; }
   .topbar, .main { padding-left: 16px; padding-right: 16px; }
+  .topbar-sub { display: none; }
+  .mobile-gitnexus-btn { display: inline-flex; }
   .shell-banner {
     margin: 12px 16px 0;
     width: calc(100% - 32px);
@@ -1783,5 +1795,11 @@ tbody tr.row-highlight {
 @media (max-width: 640px) {
   .mcp-client-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .grid-4 {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

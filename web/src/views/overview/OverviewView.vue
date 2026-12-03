@@ -219,7 +219,7 @@ const elkKpi = computed(() => {
   if (snap.status === 'error' && !snap.data) {
     return {
       value: '异常',
-      sub: snap.error || 'ELK 连通性探测失败',
+      sub: '点击前往系统配置或诊断排查',
       dotTone: 'error' as StatusTone,
     };
   }
@@ -345,6 +345,12 @@ const repoKpi = computed(() => {
     sub: parts.join(' · '),
     dotTone,
   };
+});
+
+const elkBannerError = computed(() => {
+  const snap = elkSnap.value;
+  if (snap?.status === 'error' && snap.error) return snap.error;
+  return null;
 });
 
 const buildingCount = computed(() => storageSnap.value?.data?.worktree_counts.building ?? 0);
@@ -522,6 +528,19 @@ onBeforeUnmount(() => {
       <span>{{ error }}</span>
       <template #actions>
         <button type="button" class="btn btn-sm" @click="loadOverview(true, false)">重试</button>
+      </template>
+    </NoticeBanner>
+
+    <NoticeBanner v-if="elkBannerError" tone="warn">
+      <span>{{ elkBannerError }}</span>
+      <template #actions>
+        <button
+          type="button"
+          class="btn btn-sm"
+          @click="navigate('system', { systemTab: 'envs' })"
+        >
+          配置 ELK 环境 →
+        </button>
       </template>
     </NoticeBanner>
 
