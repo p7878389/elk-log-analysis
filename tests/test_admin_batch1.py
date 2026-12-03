@@ -6,12 +6,14 @@ import json
 import os
 import pathlib
 import re
+import sqlite3
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
@@ -21,6 +23,7 @@ import admin_auth
 import admin_gc
 import admin_logs
 import admin_overview
+import admin_storage
 import admin_tasks
 import diag
 import mcp_http as http
@@ -520,6 +523,211 @@ class AdminBatch1Tests(unittest.TestCase):
             for bad in bad_paths:
                 with self.subTest(bad=bad):
                     self.assertEqual(self.req("GET", bad)[0], 404)
+
+    def test_call_logs_extended_aggregations_and_continuous_hourly_trend(self):
+        # 1) Empty state returns complete zeroed structures
+        empty = admin_audit.query_call_logs(hours=24)
+        self.assertEqual(empty["summary"]["p50_ms"], 0)
+        self.assertEqual(empty["summary"]["p99_ms"], 0)
+        self.assertEqual(empty["summary"]["active_users"], 0)
+        self.assertEqual(empty["summary"]["prod_calls"], 0)
+        self.assertEqual(empty["by_env"], [])
+        self.assertEqual(
+            empty["latency_buckets"],
+            [
+                {"key": "lt_500", "label": "<500ms", "count": 0},
+                {"key": "500_2s", "label": "0.5-2s", "count": 0},
+                {"key": "2s_10s", "label": "2-10s", "count": 0},
+                {"key": "gt_10s", "label": ">10s", "count": 0},
+            ],
+        )
+        self.assertEqual(empty["trend"], [])
+
+        # 2) Full 24h coverage (with earlier record 3 days ago) -> continuous 25 hourly buckets
+        now = datetime.now().replace(minute=30, second=0, microsecond=0)
+        until_s = now.strftime("%Y-%m-%dT%H:%M:%S")
+        h_old = (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:10:00")
+        h_24 = (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:35:00")
+        h_2 = (now - timedelta(hours=2)).strftime("%Y-%m-%dT%H:15:00")
+        h_0 = now.strftime("%Y-%m-%dT%H:20:00")
+        recs = [
+            {"id": "old", "ts": h_old, "tool": "elk_search", "env": "test", "ok": True, "ms": 100, "user": "martin"},
+            {"id": "r1", "ts": h_24, "tool": "elk_search", "env": "prod", "ok": True, "ms": 100, "user": "martin"},
+            {"id": "r2", "ts": h_24, "tool": "elk_search", "env": "prod", "ok": False, "ms": 499, "user": "bob", "cat": "timeout"},
+            {"id": "r3", "ts": h_2, "tool": "elk_trace", "env": "test", "ok": False, "ms": 500, "user": "bob", "cat": "prod_guard"},
+            {"id": "r4", "ts": h_2, "tool": "elk_trace", "env": "", "ok": True, "ms": 1999, "user": "alice"},
+            {"id": "r5", "ts": h_0, "tool": "code_locate", "env": "uat", "ok": True, "ms": 2000, "user": "martin"},
+            {"id": "r6", "ts": h_0, "tool": "code_locate", "env": "uat", "ok": True, "ms": 9999, "user": "martin"},
+            {"id": "r7", "ts": h_0, "tool": "code_locate", "env": "prod", "ok": True, "ms": 10000, "user": "martin"},
+            {"id": "r8", "ts": h_0, "tool": "code_locate", "env": "test", "ok": False, "ms": 25000, "user": "alice", "cat": "err"},
+        ]
+        for idx in range(15):
+            recs.append({
+                "id": "env-%d" % idx,
+                "ts": h_0,
+                "tool": "elk_envs",
+                "env": "env-%d" % idx,
+                "ok": True,
+                "ms": 50,
+                "user": "martin",
+            })
+        (self.cache / "mcp.log").write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+
+        res_24h = admin_audit.query_call_logs(hours=24, until=until_s)
+        self.assertEqual(res_24h["coverage"]["status"], "full")
+        self.assertEqual(res_24h["summary"]["total"], 23)
+        self.assertEqual(res_24h["summary"]["active_users"], 3)
+        # 3 with env=prod + 1 with cat=prod_guard
+        self.assertEqual(res_24h["summary"]["prod_calls"], 4)
+        self.assertEqual(res_24h["summary"]["p50_ms"], 50)
+        self.assertEqual(res_24h["summary"]["p99_ms"], 25000)
+
+        # latency_buckets: 17 lt_500 (100, 499 + 15*50), 2 500_2s (500, 1999), 2 2s_10s (2000, 9999), 2 gt_10s (10000, 25000)
+        self.assertEqual([b["count"] for b in res_24h["latency_buckets"]], [17, 2, 2, 2])
+
+        # by_env: max 12, sorted by total desc, prod marked production=True, empty env -> "(未指定)"
+        self.assertEqual(len(res_24h["by_env"]), 12)
+        env_map = {e["env"]: e for e in res_24h["by_env"]}
+        self.assertTrue(env_map["prod"]["production"])
+        self.assertEqual(env_map["prod"]["total"], 3)
+        self.assertEqual(env_map["prod"]["fail"], 1)
+        self.assertFalse(env_map["test"]["production"])
+        self.assertIn("(未指定)", env_map)
+        self.assertFalse(env_map["(未指定)"]["production"])
+
+        # trend: continuous 25 hourly buckets from (now - 24h) hour to now hour
+        self.assertEqual(len(res_24h["trend"]), 25)
+        self.assertEqual(res_24h["trend"][0]["bucket"], (now - timedelta(hours=24)).strftime("%m-%d %H:00"))
+        self.assertEqual(res_24h["trend"][0]["total"], 2)
+        self.assertEqual(res_24h["trend"][0]["ok"], 1)
+        self.assertEqual(res_24h["trend"][0]["fail"], 1)
+        self.assertEqual(res_24h["trend"][0]["avg_ms"], 299)
+        self.assertEqual(res_24h["trend"][1], {
+            "bucket": (now - timedelta(hours=23)).strftime("%m-%d %H:00"),
+            "total": 0, "ok": 0, "fail": 0, "avg_ms": 0,
+        })
+        self.assertEqual(res_24h["trend"][-1]["bucket"], now.strftime("%m-%d %H:00"))
+
+        # 3) Partial 24h coverage (earliest_ts 3h ago) must NOT fake earlier 21 hours as 0
+        h_3 = (now - timedelta(hours=3)).strftime("%Y-%m-%dT%H:10:00")
+        (self.cache / "mcp.log").write_text(
+            json.dumps({"id": "p1", "ts": h_3, "tool": "elk_search", "env": "test", "ok": True, "ms": 200, "user": "martin"}) + "\n",
+            encoding="utf-8",
+        )
+        partial_24h = admin_audit.query_call_logs(hours=24, until=until_s)
+        self.assertEqual(partial_24h["coverage"]["status"], "partial")
+        self.assertEqual(len(partial_24h["trend"]), 4)
+        self.assertEqual([b["bucket"] for b in partial_24h["trend"]], [
+            (now - timedelta(hours=k)).strftime("%m-%d %H:00") for k in (3, 2, 1, 0)
+        ])
+
+        # 4) Daily mode includes ok and avg_ms
+        daily = admin_audit.query_call_logs(days=7, until=until_s)
+        self.assertEqual(len(daily["trend"]), 1)
+        self.assertEqual(daily["trend"][0]["ok"], 1)
+        self.assertEqual(daily["trend"][0]["avg_ms"], 200)
+
+    def test_overview_calls_24h_members_tasks_and_storage_summary(self):
+        # 1) _lightweight_members_summary (real Tokens, None, and fallback mock)
+        mem = admin_overview._lightweight_members_summary(http)
+        self.assertEqual(mem, {"total": 3, "enabled": 2, "disabled": 1, "prod": 1, "code": 2, "admin": 1})
+        self.assertEqual(
+            admin_overview._lightweight_members_summary(SimpleNamespace(TOKENS=None)),
+            {"total": 0, "enabled": 0, "disabled": 0, "prod": 0, "code": 0, "admin": 0},
+        )
+        fallback_http = SimpleNamespace(TOKENS=SimpleNamespace(items=[
+            {"name": "a", "prod": True, "admin": True, "code": True},
+            {"name": "b", "prod": False, "admin": False, "code": False, "disabled": True},
+        ]))
+        self.assertEqual(
+            admin_overview._lightweight_members_summary(fallback_http),
+            {"total": 2, "enabled": 1, "disabled": 1, "prod": 1, "code": 1, "admin": 1},
+        )
+
+        # 2) _lightweight_tasks_summary (missing DB, populated DB without calling database(), corrupt DB)
+        self.assertEqual(
+            admin_overview._lightweight_tasks_summary(),
+            {"running": 0, "queued": 0, "success_24h": 0, "failed_24h": 0},
+        )
+        db_path = self.cache / "admin-tasks.db"
+        now_ts = time.time()
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.execute(
+                "CREATE TABLE tasks (id TEXT PRIMARY KEY, kind TEXT, target TEXT, actor TEXT, created REAL, "
+                "status TEXT, result TEXT, error TEXT, audit_warning TEXT, checkpoint TEXT)"
+            )
+            rows = [
+                ("t1", "index", "{}", "martin", now_ts - 10, "running"),
+                ("t2", "gc", "{}", "martin", now_ts - 20, "queued"),
+                ("t3", "doctor", "{}", "martin", now_ts - 100, "success"),
+                ("t4", "doctor", "{}", "martin", now_ts - 90000, "success"),
+                ("t5", "prepare", "{}", "martin", now_ts - 200, "failed"),
+                ("t6", "prepare", "{}", "martin", now_ts - 95000, "failed"),
+            ]
+            for tid, kind, target, actor, created, status in rows:
+                conn.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,NULL,NULL,NULL,NULL)",
+                             (tid, kind, target, actor, created, status))
+            conn.commit()
+        with patch.object(admin_tasks, "database", side_effect=AssertionError("must not call database()")):
+            tsum = admin_overview._lightweight_tasks_summary()
+        self.assertEqual(tsum, {"running": 1, "queued": 1, "success_24h": 1, "failed_24h": 1})
+
+        db_path.write_text("not a sqlite db", encoding="utf-8")
+        self.assertEqual(
+            admin_overview._lightweight_tasks_summary(),
+            {"running": 0, "queued": 0, "success_24h": 0, "failed_24h": 0},
+        )
+
+        # 3) calls_24h snapshot + storage collect() + GET /api/admin/overview pruning
+        now_str = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        (self.cache / "mcp.log").write_text(
+            json.dumps({"id": "c1", "ts": now_str, "tool": "elk_search", "env": "test", "ok": True, "ms": 120, "user": "martin"}) + "\n",
+            encoding="utf-8",
+        )
+        calls_snap = admin_overview._collect_calls_24h_snapshot()
+        for key in ("coverage", "summary", "by_cat", "by_tool", "by_user", "by_env", "latency_buckets", "trend", "slow_calls", "recent_incidents"):
+            self.assertIn(key, calls_snap)
+
+        wt_dir = self.cache / "worktrees"
+        for i in range(6):
+            d = wt_dir / ("repo-wt-%d.stale-1" % i)
+            d.mkdir(parents=True)
+            (d / "data.bin").write_bytes(b"x" * (100 * (i + 1)))
+            old_ts = time.time() - 40 * 86400
+            os.utime(d, (old_ts, old_ts))
+        (self.cache / "lease").mkdir(parents=True, exist_ok=True)
+        (self.cache / "lease" / "orphan-wt.stamp").write_text("1", encoding="utf-8")
+
+        storage_snap = admin_storage.collect()
+        self.assertEqual(storage_snap["expired_count"], 6)
+        self.assertGreater(storage_snap["reclaimable_bytes"], 0)
+        self.assertEqual(len(storage_snap["top_worktrees"]), 5)
+        self.assertEqual(storage_snap["top_worktrees"][0]["name"], "repo-wt-5.stale-1")
+        self.assertGreaterEqual(storage_snap["runtime_anomaly_count"], 1)
+
+        with patch.object(admin_overview, "_collect_elk_connectivity_snapshot",
+                          return_value={"default_env": "test", "total": 1, "non_prod_total": 1, "non_prod_ok": 1, "prod_count": 0, "items": []}):
+            st, _, ov = self.req("GET", "/api/admin/overview?refresh=1", token=self.admin_token)
+            self.assertEqual(st, 200)
+            for _ in range(100):
+                st, _, ov = self.req("GET", "/api/admin/overview", token=self.admin_token)
+                snaps = ov["snapshots"]
+                if snaps["storage"]["data"] and snaps["calls_24h"]["data"] and not snaps["storage"]["refreshing"] and not snaps["calls_24h"]["refreshing"]:
+                    break
+                time.sleep(0.02)
+
+        self.assertIn("members_summary", ov)
+        self.assertIn("tasks_summary", ov)
+        st_data = ov["snapshots"]["storage"]["data"]
+        self.assertIsNotNone(st_data)
+        for kept_key in ("volumes", "expired_count", "reclaimable_bytes", "top_worktrees", "runtime_anomaly_count"):
+            self.assertIn(kept_key, st_data)
+        for stripped_key in ("worktrees", "repositories", "partitions", "runtime", "errors"):
+            self.assertNotIn(stripped_key, st_data)
+        c24 = ov["snapshots"]["calls_24h"]["data"]
+        self.assertIsNotNone(c24)
+        for key in ("by_tool", "by_user", "by_env", "latency_buckets", "trend", "slow_calls"):
+            self.assertIn(key, c24)
 
 
 if __name__ == "__main__":

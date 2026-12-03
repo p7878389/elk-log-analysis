@@ -462,7 +462,7 @@ def _handle_api(handler, http_mod, method, raw_path, body=b"", body_reader=None)
         storage = base["snapshots"]["storage"]
         if storage["data"]:
             storage["data"] = {k:v for k,v in storage["data"].items()
-                               if k not in ("worktrees", "repositories", "partitions", "volumes", "runtime", "errors")}
+                               if k not in ("worktrees", "repositories", "partitions", "runtime", "errors")}
         return _send_json(handler, 200, base)
 
     if method == "GET" and path == "/api/admin/logs/calls":

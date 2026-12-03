@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import NoticeBanner from '@/components/ui/NoticeBanner.vue';
 import { useAuth } from '@/composables/useAuth';
+import { useNav } from '@/composables/useNav';
 import AppSidebar from './AppSidebar.vue';
 import AppTopbar from './AppTopbar.vue';
 
 const { writeEnabled, writeHint, writeOriginSource } = useAuth();
+const { bigScreenMode } = useNav();
 </script>
 
 <template>
-  <div id="app-shell" class="shell">
+  <div id="app-shell" class="shell" :class="{ 'bigscreen-mode': bigScreenMode }">
     <AppSidebar />
     <div class="workspace">
       <AppTopbar />

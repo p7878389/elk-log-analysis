@@ -36,6 +36,7 @@ const { formatDateTime, formatDurationMs } = useFormat();
 const connectivity = ref(true);
 const confirmProduction = ref(false);
 const days = ref<1 | 7 | 30>(7);
+const onlyIssues = ref(false);
 
 interface DoctorTaskSnapshot {
   readonly id: string;
@@ -139,6 +140,20 @@ const counts = computed(() => {
     else if (r.level === 'OK') ok += 1;
   }
   return { fail, warn, fixed, ok };
+});
+
+const issueSectionsCount = computed(
+  () => sections.value.filter((s) => s.failCount > 0 || s.warnCount > 0).length,
+);
+
+const displayedSections = computed<DoctorSection[]>(() => {
+  const sorted = [...sections.value].sort((a, b) => {
+    const aScore = a.failCount * 100 + a.warnCount;
+    const bScore = b.failCount * 100 + b.warnCount;
+    return bScore - aScore;
+  });
+  if (!onlyIssues.value) return sorted;
+  return sorted.filter((s) => s.failCount > 0 || s.warnCount > 0);
 });
 
 function rowBadgeTone(level: string): StatusTone {
@@ -323,6 +338,10 @@ onMounted(async () => {
           <option :value="7">近 7 天日志</option>
           <option :value="30">近 30 天日志</option>
         </select>
+        <label v-if="issueSectionsCount > 0" class="check-label">
+          <input v-model="onlyIssues" type="checkbox" :disabled="running" />
+          <span>仅看异常板块 ({{ issueSectionsCount }})</span>
+        </label>
       </div>
 
       <div class="flex">
@@ -399,17 +418,26 @@ onMounted(async () => {
     </div>
 
     <div v-if="!doctorResult && !running" class="panel empty-state">
-      暂无诊断报告。点击上方 <strong>重新诊断</strong> 运行全链路系统体检（涵盖配置、ELK 连通性、依赖工具、映射覆盖率、Worktree 索引及日志健康）。
+      <span class="empty-icon" aria-hidden="true">
+        <AppIcon name="members" size="md" />
+      </span>
+      <span>
+        暂无诊断报告。点击上方 <strong>重新诊断</strong> 运行全链路系统体检（涵盖配置、ELK 连通性、依赖工具、映射覆盖率、Worktree 索引及日志健康）。
+      </span>
     </div>
 
-    <div v-else-if="sections.length > 0" class="grid-2">
+    <div v-else-if="displayedSections.length > 0" class="grid-2">
       <section
-        v-for="(sec, idx) in sections"
-        :key="idx"
+        v-for="(sec, idx) in displayedSections"
+        :key="sec.title || idx"
         class="panel panel-pad stack-sm"
+        :class="{
+          'panel-alert-error': sec.failCount > 0,
+          'panel-alert-warning': sec.failCount === 0 && sec.warnCount > 0,
+        }"
       >
         <div class="row">
-          <h3>{{ sec.title }}</h3>
+          <h2>{{ sec.title }}</h2>
           <StatusBadge :tone="sectionBadge(sec).tone" num>
             {{ sectionBadge(sec).label }}
           </StatusBadge>

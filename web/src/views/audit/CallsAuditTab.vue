@@ -264,7 +264,7 @@ onBeforeUnmount(() => {
     <div class="grid-3">
       <section class="panel panel-pad stack-sm">
         <div class="row">
-          <h3>工具调用排行</h3>
+          <h2>工具调用排行</h2>
           <span class="subtle text-xs">点击按工具筛选</span>
         </div>
         <div v-if="topTools.length === 0" class="empty-state">暂无工具调用记录</div>
@@ -303,7 +303,7 @@ onBeforeUnmount(() => {
 
       <section class="panel panel-pad stack-sm">
         <div class="row">
-          <h3>失败错误分类</h3>
+          <h2>失败错误分类</h2>
           <span class="subtle text-xs">点击按分类筛选</span>
         </div>
         <div v-if="topCats.length === 0" class="empty-state">当前窗口无失败分类</div>
@@ -326,7 +326,7 @@ onBeforeUnmount(() => {
 
       <section class="panel panel-pad stack-sm">
         <div class="row">
-          <h3>按成员调用与生产查询</h3>
+          <h2>按成员调用与生产查询</h2>
           <span class="subtle text-xs">点击按成员筛选</span>
         </div>
         <div v-if="topUsers.length === 0" class="empty-state">暂无成员调用数据</div>

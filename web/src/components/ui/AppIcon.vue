@@ -92,4 +92,30 @@ const sizeClass = computed(() => {
     <rect x="3" y="3" width="18" height="18" rx="2" />
     <line x1="9" y1="3" x2="9" y2="21" />
   </svg>
+  <svg v-else-if="name === 'expand'" :class="sizeClass" viewBox="0 0 24 24" aria-hidden="true">
+    <polyline points="15 3 21 3 21 9" />
+    <polyline points="9 21 3 21 3 15" />
+    <line x1="21" y1="3" x2="14" y2="10" />
+    <line x1="3" y1="21" x2="10" y2="14" />
+  </svg>
+  <svg v-else-if="name === 'compress'" :class="sizeClass" viewBox="0 0 24 24" aria-hidden="true">
+    <polyline points="4 14 10 14 10 20" />
+    <polyline points="20 10 14 10 14 4" />
+    <line x1="14" y1="10" x2="21" y2="3" />
+    <line x1="3" y1="21" x2="10" y2="14" />
+  </svg>
+  <svg v-else-if="name === 'activity'" :class="sizeClass" viewBox="0 0 24 24" aria-hidden="true">
+    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+  </svg>
+  <svg v-else-if="name === 'clock'" :class="sizeClass" viewBox="0 0 24 24" aria-hidden="true">
+    <circle cx="12" cy="12" r="10" />
+    <polyline points="12 6 12 12 16 14" />
+  </svg>
+  <svg v-else-if="name === 'shield'" :class="sizeClass" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    <path d="m9 12 2 2 4-4" />
+  </svg>
+  <svg v-else-if="name === 'zap'" :class="sizeClass" viewBox="0 0 24 24" aria-hidden="true">
+    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+  </svg>
 </template>

@@ -109,6 +109,15 @@ export interface WorktreeCounts {
   total: number;
 }
 
+export interface TopWorktreeSummary {
+  name: string;
+  size: number;
+  state: WorktreeState;
+  kind: WorktreeKind;
+  idle_days: number;
+  expired: boolean;
+}
+
 export interface OverviewStorageData {
   cache_path: string;
   disk_total_bytes: number;
@@ -122,6 +131,11 @@ export interface OverviewStorageData {
   repo_count: number;
   worktree_counts: WorktreeCounts;
   gc_policy: GcPolicy;
+  volumes?: Record<string, number>;
+  expired_count?: number;
+  reclaimable_bytes?: number;
+  top_worktrees?: TopWorktreeSummary[];
+  runtime_anomaly_count?: number;
 }
 
 export interface LogCoverage {
@@ -141,8 +155,26 @@ export interface CallsSummary {
   fail: number;
   fail_rate: number;
   avg_ms: number;
+  p50_ms?: number;
   p95_ms: number;
+  p99_ms?: number;
+  active_users?: number;
+  prod_calls?: number;
   healed_total: number;
+}
+
+export interface CallsByEnvItem {
+  env: string;
+  total: number;
+  fail: number;
+  avg_ms: number;
+  production: boolean;
+}
+
+export interface LatencyBucketItem {
+  key: 'lt_500' | '500_2s' | '2s_10s' | 'gt_10s' | string;
+  label: string;
+  count: number;
 }
 
 export interface CallsCategoryCount {
@@ -178,6 +210,12 @@ export interface OverviewCalls24hData {
   coverage: LogCoverage;
   summary: CallsSummary;
   by_cat: CallsCategoryCount[];
+  by_tool?: CallsByToolItem[];
+  by_user?: CallsByUserItem[];
+  by_env?: CallsByEnvItem[];
+  latency_buckets?: LatencyBucketItem[];
+  trend?: CallsTrendBucket[];
+  slow_calls?: CallItem[];
   recent_incidents: CallItem[];
 }
 
@@ -197,6 +235,22 @@ export interface OverviewElkConnectivityData {
   non_prod_ok: number;
   prod_count: number;
   items: ElkConnectivityItem[];
+}
+
+export interface OverviewMembersSummary {
+  total: number;
+  enabled: number;
+  disabled: number;
+  prod: number;
+  code: number;
+  admin: number;
+}
+
+export interface OverviewTasksSummary {
+  running: number;
+  queued: number;
+  success_24h: number;
+  failed_24h: number;
 }
 
 /* 2. GET /api/admin/overview */
@@ -250,6 +304,8 @@ export interface OverviewResponse {
     calls_24h: SnapshotEnvelope<OverviewCalls24hData>;
     elk_connectivity: SnapshotEnvelope<OverviewElkConnectivityData>;
   };
+  members_summary?: OverviewMembersSummary;
+  tasks_summary?: OverviewTasksSummary;
 }
 
 /* 3. GET /api/admin/storage */
@@ -548,7 +604,9 @@ export interface CallsByUserItem {
 export interface CallsTrendBucket {
   bucket: string;
   total: number;
+  ok?: number;
   fail: number;
+  avg_ms?: number;
 }
 
 export interface CallsLogResponse {
@@ -557,6 +615,8 @@ export interface CallsLogResponse {
   by_tool: CallsByToolItem[];
   by_cat: CallsCategoryCount[];
   by_user: CallsByUserItem[];
+  by_env?: CallsByEnvItem[];
+  latency_buckets?: LatencyBucketItem[];
   slow_calls: CallItem[];
   trend: CallsTrendBucket[];
   recent_incidents: CallItem[];

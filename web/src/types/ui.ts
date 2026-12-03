@@ -31,7 +31,13 @@ export type IconName =
   | 'plus'
   | 'copy'
   | 'key'
-  | 'sidebar';
+  | 'sidebar'
+  | 'expand'
+  | 'compress'
+  | 'activity'
+  | 'clock'
+  | 'shield'
+  | 'zap';
 
 export interface SegmentedOption<T extends string = string> {
   value: T;
@@ -70,6 +76,34 @@ export interface StackedBarSegment {
   label: string;
   value: number;
   tone: ChartTone;
+}
+
+export interface TrendChartPoint {
+  bucket: string;
+  total: number;
+  ok: number;
+  fail: number;
+  avgMs: number;
+}
+
+export interface DonutSegment {
+  key: string;
+  label: string;
+  value: number;
+  tone: ChartTone;
+}
+
+export interface MetricBarItem {
+  key: string;
+  label: string;
+  subLabel?: string;
+  value: number;
+  valueText: string;
+  badge?: string;
+  badgeTone?: StatusTone;
+  tone?: ChartTone;
+  failCount?: number;
+  clickable?: boolean;
 }
 
 /* Typed Drawer Registry Payloads */

@@ -137,6 +137,13 @@ def collect():
                 disk_free_bytes=disk["free"], disk_used_pct=round(100*disk["used"]/disk["total"], 1) if disk["total"] else 0,
                 worktrees_bytes=sum(r["size"] for r in trees), worktrees_code_bytes=sum(r["source_bytes"] for r in trees),
                 worktrees_index_bytes=sum(r["index_bytes"] for r in trees), repos_bytes=sum(r["size"] for r in repos),
-                repo_count=len(repos), worktree_counts=counts, gc_policy=dict(branch_days=cfg["gc_days"],
+                repo_count=len(repos), worktree_counts=counts,
+                expired_count=sum(1 for r in trees if r.get("expired")),
+                reclaimable_bytes=sum(r["size"] for r in trees if r.get("expired")),
+                top_worktrees=[{"name": r["name"], "size": r["size"], "state": r["state"], "kind": r["kind"],
+                                "idle_days": round(r["idle_days"], 1), "expired": bool(r["expired"])}
+                               for r in trees[:5]],
+                runtime_anomaly_count=sum(len(v) for v in runtime.values()),
+                gc_policy=dict(branch_days=cfg["gc_days"],
                 exact_days=cfg["gc_exact_days"], lease_sec=cfg["lease"]), worktrees=trees,
                 repositories=sorted(repos, key=lambda r:r["size"], reverse=True), partitions=disks, volumes=volumes, runtime=runtime, errors=errors)

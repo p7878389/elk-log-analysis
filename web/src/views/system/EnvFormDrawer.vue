@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { createElkEnv, formatApiError, testElkEnv, updateElkEnv } from '@/api/client';
 import NoticeBanner from '@/components/ui/NoticeBanner.vue';
 import SlideDrawer from '@/components/ui/SlideDrawer.vue';
@@ -62,6 +62,40 @@ const busy = ref(false);
 const testing = ref(false);
 const errorMessage = ref('');
 const testSuccess = ref('');
+const anchorRef = ref<HTMLElement | null>(null);
+
+function scrollDrawerBodyTop(): void {
+  const body = anchorRef.value?.closest('.drawer-body');
+  if (body instanceof HTMLElement) {
+    body.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+watch(errorMessage, async (msg) => {
+  if (!msg) return;
+  await nextTick();
+  scrollDrawerBodyTop();
+});
+
+function validateJsonMapInline(raw: string, label: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    parseJsonMap(raw, label);
+    return '';
+  } catch (e) {
+    return e instanceof Error ? e.message : `${label}格式无效`;
+  }
+}
+
+const relatedJsonError = computed(() => {
+  const relRaw = relatedText.value.trim();
+  if (!relRaw || relRaw.toLowerCase() === 'auto' || relRaw.toLowerCase() === 'off') return '';
+  return validateJsonMapInline(relRaw, '关联索引 (related)');
+});
+const indicesJsonError = computed(() => validateJsonMapInline(indicesText.value, '命名索引别名'));
+const fieldsJsonError = computed(() => validateJsonMapInline(fieldsText.value, '字段映射覆盖'));
+const serviceMapJsonError = computed(() => validateJsonMapInline(serviceMapText.value, '服务→仓库映射'));
 
 const envItem = computed(() => props.payload.env ?? null);
 const isEdit = computed(() => Boolean(envItem.value));
@@ -359,6 +393,8 @@ async function handleSubmit(): Promise<void> {
     <NoticeBanner v-if="lacksProdPerm" tone="error">
       <span>当前账号缺少生产环境（prod）权限，无法新增或修改生产环境配置。</span>
     </NoticeBanner>
+
+    <div ref="anchorRef" />
 
     <NoticeBanner v-if="errorMessage" tone="error">
       <span>{{ errorMessage }}</span>
@@ -738,6 +774,7 @@ async function handleSubmit(): Promise<void> {
               placeholder='auto、off 或 {"algo":"beta-algo-*"}'
               :disabled="busy"
             />
+            <span v-if="relatedJsonError" class="field-hint text-error">{{ relatedJsonError }}</span>
           </div>
 
           <div class="field">
@@ -750,6 +787,7 @@ async function handleSubmit(): Promise<void> {
               placeholder='{"algo": "beta-algo-*"}'
               :disabled="busy"
             />
+            <span v-if="indicesJsonError" class="field-hint text-error">{{ indicesJsonError }}</span>
           </div>
 
           <div class="field">
@@ -762,6 +800,7 @@ async function handleSubmit(): Promise<void> {
               placeholder='{"service": "kubernetes.labels.app"}'
               :disabled="busy"
             />
+            <span v-if="fieldsJsonError" class="field-hint text-error">{{ fieldsJsonError }}</span>
           </div>
 
           <div class="field">
@@ -774,6 +813,7 @@ async function handleSubmit(): Promise<void> {
               placeholder='{"order-api": "backend/order-service"}'
               :disabled="busy"
             />
+            <span v-if="serviceMapJsonError" class="field-hint text-error">{{ serviceMapJsonError }}</span>
           </div>
         </div>
       </div>

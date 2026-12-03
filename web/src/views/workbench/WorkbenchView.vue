@@ -27,6 +27,7 @@ const {
   fromAudit,
   traceHandoff,
   locateHandoff,
+  navigate,
   setWorkbenchMode,
   clearTraceHandoff,
   clearLocateHandoff,
@@ -213,6 +214,19 @@ onMounted(() => {
           @click="loadEnvironments"
         >
           重试
+        </button>
+      </template>
+    </NoticeBanner>
+
+    <NoticeBanner v-else-if="envsLoaded && environments.length === 0" tone="warn">
+      <span>当前尚未配置任何 ELK 环境，暂时无法执行日志检索、链路追踪或堆栈定位。</span>
+      <template #actions>
+        <button
+          type="button"
+          class="btn btn-sm"
+          @click="navigate('system', { systemTab: 'envs' })"
+        >
+          前往配置 ELK 环境 →
         </button>
       </template>
     </NoticeBanner>
