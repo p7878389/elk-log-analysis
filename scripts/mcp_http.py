@@ -180,20 +180,9 @@ def restrict(req, user):
 
 
 def process(req, user):
-    if (not isinstance(req, dict) or req.get("jsonrpc") != "2.0"
-            or not isinstance(req.get("method"), str)
-            or not req.get("method")
-            or ("id" in req and (isinstance(req["id"], (bool, list, dict))))):
-        return mcp.reply(None, error={"code": -32600, "message": "Invalid Request"})
-    params = req.get("params", {})
-    invalid_params = not isinstance(params, dict)
-    if not invalid_params and req["method"] == "tools/call":
-        invalid_params = (not isinstance(params.get("name"), str)
-                          or not params.get("name")
-                          or not isinstance(params.get("arguments", {}), dict))
-    if invalid_params:
-        return (mcp.reply(req["id"], error={"code": -32602, "message": "Invalid params"})
-                if req.get("id") is not None else None)
+    error = mcp.request_error(req)
+    if error:
+        return mcp.invalid_request_reply(req, error)
     start = time.time()
     who = user.get("name") if user and user.get("name") != "anonymous" else ""
     req, denied = restrict(req, user)

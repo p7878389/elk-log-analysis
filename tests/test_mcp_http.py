@@ -1,5 +1,6 @@
 """Real HTTP transport tests without external ELK credentials or services."""
 from http.client import HTTPConnection
+import io
 import json
 import os
 import pathlib
@@ -91,15 +92,45 @@ class HttpTransport(unittest.TestCase):
             self.assertTrue(result["result"]["isError"])
 
     def test_manual_clone_requires_admin(self):
-        _, result = self.request(self.rpc("tools/call", {"name": "code_prepare", "arguments": {
-            "git_url": "https://gitlab.example.invalid/group/repo.git", "access_token": "secret"
-        }}))
-        self.assertEqual(result["result"]["isError"], True)
+        member = {"name": "reader", "code": True, "admin": False, "prod": False}
+        with patch.object(http.TOKENS, "lookup", return_value=member), patch.object(http.mcp.code, "clone_manual") as clone:
+            _, result = self.request(self.rpc("tools/call", {"name": "code_prepare", "arguments": {
+                "git_url": "https://gitlab.example.invalid/group/repo.git", "access_token": "secret"
+            }}))
+        clone.assert_not_called()
+        self.assertTrue(result["result"]["isError"])
+        self.assertIn("仅管理员", result["result"]["content"][0]["text"])
         self.assertNotIn("secret", json.dumps(result))
 
     def test_health_and_no_sse(self):
         self.assertEqual(self.request(None, method="GET", path="/healthz"), (200, b"ok"))
         self.assertEqual(self.request(None, method="GET")[0], 405)
+
+
+class SharedDispatch(unittest.TestCase):
+    def test_stdio_recovers_after_invalid_request(self):
+        requests = [None, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []},
+                    {"jsonrpc": "2.0", "id": 2, "method": "ping"}]
+        with patch("sys.stdin", io.StringIO("\n".join(map(json.dumps, requests)))), patch("sys.stdout", new_callable=io.StringIO) as output:
+            http.mcp.main()
+        invalid, bad_params, pong = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual(invalid["error"]["code"], -32600)
+        self.assertEqual(bad_params["error"]["code"], -32602)
+        self.assertEqual(pong["result"], {})
+
+    def test_unknown_code_tool_rejected_before_dispatch(self):
+        with patch.object(http.mcp, "handle_code_tool") as dispatch:
+            with self.assertRaisesRegex(http.mcp.core.ElkError, "未知工具"):
+                http.mcp.handle_tool("code_typo", {})
+            dispatch.assert_not_called()
+
+    def test_code_prepare_production_log_confirmation(self):
+        mcp = http.mcp
+        for args, allowed in [({}, False), ({"confirm_production": True}, False),
+                              ({"env": "prod"}, False), ({"env": "prod", "confirm_production": True}, True)]:
+            with self.subTest(args=args), patch.object(mcp.code, "load_code_config", return_value={"roots": []}), patch.object(mcp.core, "load_config"), patch.object(mcp.core, "get_env", return_value={"production": True}), patch.object(mcp.code, "op_prepare") as prepare:
+                mcp.handle_tool("code_prepare", args)
+                self.assertIs(prepare.call_args.args[-1], allowed)
 
 
 class TokenSources(unittest.TestCase):

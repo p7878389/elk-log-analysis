@@ -201,6 +201,9 @@ TOOLS.append(
                             "days": {"type": "integer", "description": "日志分析天数，默认 7"}})})
 
 
+TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
+
+
 def _clone_missing_repo(ccfg, a, tool=None):
     """指定的 repo 不在代码目录时，按 GitLab 同步配置在后台 clone 并报错提示稍后重试；未配置同步时保持原有“没有仓库”报错。"""
     repo = a.get("repo")
@@ -241,7 +244,7 @@ def handle_code_tool(name, a):
         env = core.get_env(core.load_config(), a["env"]) if a.get("env") else None
         return code.op_services(ccfg, a, env)
     env = core.get_env(core.load_config(), a.get("env"))
-    allow_elk = not env.get("production") or a.get("confirm_production") is True
+    allow_elk = not env.get("production") or (bool(a.get("env")) and a.get("confirm_production") is True)
     tz = core.parse_tz(a.get("tz"))
     if name == "code_locate":
         return code.op_locate(ccfg, env, a, tz, allow_elk)
@@ -261,6 +264,8 @@ def resolve_env(a):
 
 
 def handle_tool(name, a):
+    if name not in TOOL_NAMES:
+        raise core.ElkError("未知工具: %s" % name)
     if name == "elk_envs":
         return core.describe_envs(core.load_config(), a.get("verbose") is True)
     if name == "elk_doctor":
@@ -364,6 +369,31 @@ def handle(req):
     return reply(msg_id, error={"code": -32601, "message": "Method not found: %s" % method})
 
 
+def request_error(req):
+    if (not isinstance(req, dict) or req.get("jsonrpc") != "2.0"
+            or not isinstance(req.get("method"), str)
+            or not req.get("method")
+            or ("id" in req and (isinstance(req["id"], (bool, list, dict))))):
+        return -32600, "Invalid Request"
+    params = req.get("params", {})
+    invalid_params = not isinstance(params, dict)
+    if not invalid_params and req["method"] == "tools/call":
+        invalid_params = (not isinstance(params.get("name"), str)
+                          or not params.get("name")
+                          or not isinstance(params.get("arguments", {}), dict))
+    if invalid_params:
+        return -32602, "Invalid params"
+    return None
+
+
+def invalid_request_reply(req, error):
+    code, message = error
+    msg_id = req.get("id") if code == -32602 else None
+    if code == -32602 and msg_id is None:
+        return None
+    return reply(msg_id, error={"code": code, "message": message})
+
+
 def main():
     for line in sys.stdin:
         line = line.strip()
@@ -375,7 +405,8 @@ def main():
             write(reply(None, error={"code": -32700, "message": "Parse error"}))
             continue
         for r in (req if isinstance(req, list) else [req]):
-            msg = handle(r)
+            error = request_error(r)
+            msg = invalid_request_reply(r, error) if error else handle(r)
             if msg is not None:
                 write(msg)
 
