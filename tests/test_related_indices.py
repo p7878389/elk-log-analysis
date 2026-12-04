@@ -182,6 +182,23 @@ class RelatedIndices(unittest.TestCase):
         self.assertIn('荧光算法请求参数', body[0])
         self.assertIn('pipeline over', body[-1])
 
+    def test_each_related_index_searched_once(self):
+        docs = software_docs() + algo_docs(1)
+        for args in ({"host": "fluo-pipeline*"}, {"query": DETECT, "related": "merge"}):
+            with self.subTest(args=args):
+                _, fake = self.run_with(docs, core.op_search, make_env(), args, TZ)
+                self.assertEqual(sum(path.endswith("/_search") for path in fake.paths), 2)
+
+    def test_trace_summary_keeps_endpoints_and_middle_warning(self):
+        docs = [doc("beta-software-1", i, "event-%02d" % i, "2026-11-02T08:00:%02dZ" % i,
+                    traceId="test", level="WARN" if i == 12 else "INFO") for i in range(25)]
+        args = {"trace": "test", "related": "off", "summary": True}
+        out, _ = self.run_with(docs, core.op_trace, make_env(), args, TZ)
+        self.assertIn("total=25 shown=7", out)
+        for expected in ("event-00", "event-12", "event-24"):
+            self.assertIn(expected, out)
+        self.assertNotIn("event-10", out)
+
     def test_no_related_lookup_when_off_or_index_given_or_no_locator(self):
         for p in ({'query': DETECT, 'related': 'off'}, {'query': DETECT, 'index': 'beta-software-*'},
                   {'level': 'ERROR'}):

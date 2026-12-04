@@ -59,6 +59,18 @@ class HttpTransport(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("elk_search", [tool["name"] for tool in result["result"]["tools"]])
 
+    def test_visible_tools_and_parameters(self):
+        _, result = self.request(self.rpc("tools/list"))
+        self.assertFalse(any(t["name"].startswith("code_") for t in result["result"]["tools"]))
+        reader = {"name": "reader", "code": True, "admin": False, "prod": False}
+        with patch.object(http.TOKENS, "lookup", return_value=reader):
+            _, result = self.request(self.rpc("tools/list"))
+        props = {t["name"]: t["inputSchema"]["properties"] for t in result["result"]["tools"]}
+        self.assertNotIn("git_url", props["code_locate"])
+        self.assertIn("git_url", props["code_prepare"])
+        self.assertEqual(props["elk_trace"]["since"]["default"], "7d")
+        self.assertEqual(props["elk_trace"]["size"]["default"], 500)
+
     def test_notification(self):
         self.assertEqual(self.request(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})), (202, b""))
 

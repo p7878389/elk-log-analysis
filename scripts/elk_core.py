@@ -1172,21 +1172,6 @@ def _merge_hits(env, groups, size, desc=False):
     return merged[-size:] if desc else merged[:size]
 
 
-def _related_hits(env, p, tz, interactive):
-    """按同样条件统计各关联索引的命中数，返回 [(名称, 索引, 该索引的 env, 条数)]（只含有命中的）与失败说明。"""
-    out, errors = [], []
-    for name, pattern in related_indices(env, interactive).items():
-        try:
-            renv = env_for_index(env, pattern, interactive)
-            n = _count(renv, p, tz, pattern, interactive)
-        except ElkError as e:
-            errors.append("%s(%s): %s" % (name, pattern, str(e).splitlines()[0]))
-            continue
-        if n:
-            out.append((name, pattern, renv, n))
-    return out, errors
-
-
 def _mapped_note(env, senv, idx, p):
     keys = [k for k in ("level", "trace") if p.get(k) and senv["_fields"].get(k) == MESSAGE_FIELD
             and env["_fields"].get(k) != MESSAGE_FIELD]
@@ -1209,34 +1194,42 @@ def search_result(env, p, tz, interactive=True):
          "notes": [n for n in (_partial_note(env, res), _mapped_note(env, senv, idx, p)) if n]}
     if mode == "off" or p.get("index") or not any(p.get(k) for k in ("query", "host", "trace")):
         return r
-    related, errors = _related_hits(env, p, tz, interactive)
-    if errors:
-        r["notes"].append("# 注: 关联索引检查失败（不影响上面的结果）：%s" % "；".join(errors))
-    if not related:
-        return r
-    summary = ", ".join("%s(%s) %d 条" % (n, pat, c) for n, pat, _, c in related)
-    if mode == "auto" and hits:
-        r["notes"].append("# 关联索引命中：%s —— 传 index=<名称> 查看，或 related=merge 合并展示" % summary)
-        return r
+    hint_only = mode == "auto" and bool(hits)
     groups = [hits] if hits else []
     indexes = [idx] if hits else []
-    for name, pattern, renv, _ in related:
+    counts, errors = [], []
+    for name, pattern in related_indices(env, interactive).items():
         try:
-            rhits, rres = _search(renv, p, tz, pattern, interactive)
+            renv = env_for_index(env, pattern, interactive)
+            if hint_only:
+                total = _count(renv, p, tz, pattern, interactive)
+            else:
+                rhits, response = _search(renv, p, tz, pattern, interactive)
+                total = _total(response) or len(rhits)
+                r["took"] += response.get("took") or 0
+                r["notes"].extend(n for n in (_partial_note(env, response), _mapped_note(env, renv, pattern, p)) if n)
+                if total:
+                    groups.append(rhits)
+                    indexes.append(pattern)
+                    r["total"] += total
+            if total:
+                counts.append("%s(%s) %d 条" % (name, pattern, total))
         except ElkError as e:
-            r["notes"].append("# 注: 关联索引 %s(%s) 检索失败：%s" % (name, pattern, str(e).splitlines()[0]))
-            continue
-        groups.append(rhits)
-        indexes.append(pattern)
-        r["took"] += rres.get("took") or 0
-        r["notes"] += [n for n in (_partial_note(env, rres), _mapped_note(env, renv, pattern, p)) if n]
+            errors.append("%s(%s): %s" % (name, pattern, str(e).splitlines()[0]))
+    if errors:
+        r["notes"].append("# 注: 关联索引检查失败（不影响上面的结果）：%s" % "；".join(errors))
+    if not counts:
+        return r
+    summary = ", ".join(counts)
+    if hint_only:
+        r["notes"].append("# 关联索引命中：%s —— 传 index=<名称> 查看，或 related=merge 合并展示" % summary)
+        return r
     if not hits:
         r["notes"].insert(0, "# 默认索引 %s 无结果，已自动改查关联索引：%s" % (idx, summary))
     else:
         r["notes"].insert(0, "# 已合并关联索引：%s" % summary)
     r["hits"] = _merge_hits(env, groups, size, p.get("desc"))
     r["index"] = ",".join(indexes)
-    r["total"] += sum(c for _, _, _, c in related)
     return r
 
 
@@ -1332,7 +1325,21 @@ def follow_related(env, hits, p, tz, interactive=True):
 def op_trace(env, p, tz, interactive=True):
     """按 traceId 串联链路；related 不为 off 且未指定 index 时，再按链路中的业务 ID 跨索引追踪关联索引。"""
     r = search_result(env, p, tz, interactive)
-    out = format_result(r, p, tz)
+    view = r
+    if p.get("summary") and not p.get("json"):
+        hits = r["hits"]
+        fields = r["env"]["_fields"]
+        selected = set(range(min(3, len(hits)))) | set(range(max(0, len(hits) - 3), len(hits)))
+        warnings = []
+        for pos, hit in enumerate(hits):
+            src = hit.get("_source", {})
+            level = dig(src, fields["level"]) or _level_in_message(dig(src, fields["message"]))
+            if str(level).upper() in ("ERROR", "WARN"):
+                warnings.append(pos)
+        selected.update(warnings[:10] + warnings[-10:])
+        note = "# 摘要：从本次取回的 %d 条中展示 %d 条；保留首尾和 WARN/ERROR 样本" % (len(hits), len(selected))
+        view = dict(r, hits=[hits[i] for i in sorted(selected)], notes=r["notes"] + [note])
+    out = format_result(view, p, tz)
     if related_mode(p) == "off" or p.get("index") or p.get("json"):
         return out
     extra = follow_related(env, r["hits"], p, tz, interactive)

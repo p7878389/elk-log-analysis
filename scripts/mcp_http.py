@@ -204,8 +204,9 @@ def process(req, user):
         err = (msg.get("result") or {}).get("isError")
         log("%s %s env=%s %s %dms" % (user["name"], p.get("name"), (p.get("arguments") or {}).get("env") or "-",
                                       "ERR" if err else "ok", (time.time() - start) * 1000))
-    elif req.get("method") == "tools/list" and msg and DISABLED:
-        msg["result"] = {"tools": [t for t in msg["result"]["tools"] if t["name"] not in DISABLED]}
+    elif req.get("method") == "tools/list" and msg:
+        msg["result"] = {"tools": [t for t in msg["result"]["tools"] if t["name"] not in DISABLED
+                                   and (user["code"] or not t["name"].startswith("code_"))]}
     return msg
 
 

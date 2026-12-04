@@ -39,7 +39,9 @@ description: 查询与分析 ELK（Elasticsearch/Kibana）中的应用日志，�
 ## 2. 排查流程
 
 1. **明确范围**：环境、时间窗口、服务、现象（报错信息/接口/用户/订单号）。信息不足先问，不做无范围的全量扫描。
-2. **先聚合后明细**：
+已有 traceId 直接用 `elk_trace`（长链路可传 `summary:true`）；有明确报错和时间段直接用 `elk_search`。需要核对环境配置时调用 `elk_envs`。
+
+2. **统计量级、趋势或排名**：
    - 量级与趋势：`elk_agg {interval:"5m", level:"ERROR", since:"3h"}`
    - Top 异常来源：`elk_agg {field:"logger_name.keyword", level:"ERROR", since:"30m"}`
 3. **看明细**：`elk_search {level:"ERROR", query:"...", size:20}`；需要堆栈时 `full:true, size:3~5`。

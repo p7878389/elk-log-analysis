@@ -20,9 +20,9 @@ SERVER_INFO = {"name": "elk-log-analysis", "version": "1.0.0"}
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 INSTRUCTIONS = (
-    "只读查询 ELK 日志。先 elk_envs 了解环境；用户未指定环境时用默认环境并在回复中说明；"
+    "只读查询 ELK 日志。需要核对环境名称或配置时用 elk_envs；用户未指定环境时用默认环境并在回复中说明；"
     "生产环境仅在用户明确要求（生产/prod/线上）时查询，并传 confirm_production=true。"
-    "先 elk_agg 看量级与趋势，再 elk_search 小批量看明细，再 elk_trace 串链路。"
+    "已有 traceId 直接 elk_trace；问量级、趋势或排名用 elk_agg；有明确报错和时间范围直接 elk_search。"
     "生产查询避免前导通配（*abc、message:*abc*）和超过 7 天的范围：主机/Pod 用 host 参数（支持 前缀* 与 *片段*），"
     "应用用 service 参数，先用 elk_agg + interval 定位时间段再缩小 since/until；"
     "被慢查询护栏拦截时优先缩小条件，确实无法缩小才传 allow_slow=true。"
@@ -109,7 +109,10 @@ TOOLS = [
                                 related=RELATED_PROP, **OUTPUT_PROPS))},
     {"name": "elk_trace", "description": "按 traceId 串联全链路日志（时间正序，默认近 7 天），"
                                          "再按链路中的 detectId 等业务 ID 到关联索引（如算法日志）跨索引追踪",
-     "inputSchema": schema(dict(FILTER_PROPS, trace_id={"type": "string"}, related=RELATED_PROP, **OUTPUT_PROPS),
+     "inputSchema": schema(dict({**FILTER_PROPS, **OUTPUT_PROPS}, trace_id={"type": "string"}, related=RELATED_PROP,
+                                summary={"type": "boolean", "description": "精简主链路文本，保留已取回记录的首尾和 WARN/ERROR 样本；json 优先"},
+                                since=dict(FILTER_PROPS["since"], default="7d", description="起始时间，支持相对时长或绝对时间，默认近 7 天"),
+                                size=dict(OUTPUT_PROPS["size"], default=500, description="主链路取回条数，默认 500，受环境 max_size 限制")),
                            ["trace_id"])},
     {"name": "elk_agg",
      "description": "聚合统计：field 做 TopN；interval 做时间趋势；两者同时给则按时间分桶再 TopN。"
@@ -140,9 +143,6 @@ CODE_TARGET_PROPS = {
     "repo": {"type": "string", "description": "直接指定代码根目录下的仓库名；不在代码目录时，配置了 GitLab 同步的服务端会在后台 clone "
                                               "同步范围内唯一匹配的项目并提示稍后重试（可传项目名或 group/项目 完整路径）"},
     "module": {"type": "string", "description": "配合 repo 指定模块相对路径"},
-    "git_url": {"type": "string", "description": "索引不存在时手动 clone 的 GitLab http(s) 地址；仅管理员可用，token 不会写入仓库配置"},
-    "access_token": {"type": "string", "description": "GitLab access token；仅用于本次 clone，通过内存环境传递，不会写入日志或 remote URL"},
-    "repo_name": {"type": "string", "description": "clone 后的本地仓库名；不传则从 git_url 文件名推断"},
     "branch": {"type": "string", "description": "MCP 指定代码分支；有 git_url 时同时用于 clone，之后优先按此分支建立 worktree/索引；不传才使用环境默认分支"},
     "align": {"type": "string", "enum": ["deploy", "head"],
               "description": "deploy（默认）：按 pod 所属 ReplicaSet 首条日志时间取当时分支上的提交；head：分支最新"},
@@ -155,6 +155,12 @@ CODE_TARGET_PROPS = {
                 "description": "worktree 近期被使用时（ELK_CODE_LEASE，默认 30 分钟）即使分支有新提交也不推进，"
                                "以免打断进行中的分析；true 时强制推进到分支 HEAD"},
     "tz": {"type": "string", "description": "时区，默认 +08:00"},
+}
+
+CLONE_PROPS = {
+    "git_url": {"type": "string", "description": "索引不存在时手动 clone 的 GitLab http(s) 地址；仅管理员可用，token 不会写入仓库配置"},
+    "access_token": {"type": "string", "description": "GitLab access token；仅用于本次 clone，通过内存环境传递，不会写入日志或 remote URL"},
+    "repo_name": {"type": "string", "description": "clone 后的本地仓库名；不传则从 git_url 文件名推断"},
 }
 
 TOOLS += [
@@ -177,7 +183,7 @@ TOOLS += [
                     "检查 GitNexus 索引是否存在且与 worktree 一致，缺失/过期时后台增量构建。"
                     "索引不存在且传入 git_url/access_token 时，会先以管理员权限安全 clone GitLab 仓库，再继续准备索引。",
      "inputSchema": schema(dict(CODE_TARGET_PROPS,
-                                index={"type": "boolean", "description": "false 时不触发索引构建，默认 true"}))},
+                                **CLONE_PROPS, index={"type": "boolean", "description": "false 时不触发索引构建，默认 true"}))},
 ]
 
 
