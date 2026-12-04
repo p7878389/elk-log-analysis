@@ -34,3 +34,42 @@ class LogLimits(unittest.TestCase):
                 ('elk_query_dsl', {}, 'body'), ('elk_query_dsl', {'body': []}, 'body')):
             with self.subTest(tool=tool, args=args), self.assertRaisesRegex(core.ElkError, label):
                 self.invoke(tool, args)
+
+    def test_formatting_peak_independent_of_large_stack(self):
+        import tracemalloc
+        src = dict(message='request failed', level='ERROR', stack_trace='TimeoutException\n' + 'x' * 2000000)
+        r = dict(env=make_env(), index='logs', hits=[{'_source': src}] * 8, notes=[], total=8, took=1)
+        for args in ({'full': True}, {'json': True}):
+            with self.subTest(args=args):
+                tracemalloc.start()
+                try:
+                    if args.get('json'):
+                        with self.assertRaisesRegex(core.ElkError, 'JSON'):
+                            core.budgeted_result(r, args, core.parse_tz('+08:00'), 512)
+                    else:
+                        text = core.budgeted_result(r, args, core.parse_tz('+08:00'), 512)
+                        self.assertIn('TimeoutException', text)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertLess(peak, 1024 * 1024)
+
+    def test_exact_budget_preserves_output(self):
+        tz = core.parse_tz('+08:00')
+        r = dict(env=make_env(mask=True), index='logs', hits=software_docs(), notes=['# info'], total=3, took=1)
+        r['hits'][0]['_source']['message'] = '联系方式 13812345678\nnext'
+        for args in ({}, {'full': True}, {'json': True}, {'columns': 'traceId,message'}):
+            with self.subTest(args=args):
+                expected = core.budgeted_result(r, args, tz, 0)
+                self.assertIn('138****5678', expected)
+                self.assertEqual(core.budgeted_result(r, args, tz, len(expected)), expected)
+
+    def test_trace_related_sections_share_budget(self):
+        from test_related_indices import algo_docs, TZ
+        with patch.object(core, 'call', side_effect=FakeEs(software_docs() + algo_docs())):
+            args = dict(trace='t-1', since='7d')
+            full = core.op_trace(make_env(), args, TZ, False)
+            self.assertEqual(core.op_trace(make_env(), args, TZ, False, len(full)), full)
+            short = core.op_trace(make_env(), args, TZ, False, len(full) - 1)
+            self.assertLess(len(short), len(full))
+            self.assertIn('关联追踪输出已省略', short)

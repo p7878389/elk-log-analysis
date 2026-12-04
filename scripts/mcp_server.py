@@ -143,7 +143,7 @@ CODE_TARGET_PROPS = {
     "repo": {"type": "string", "description": "直接指定代码根目录下的仓库名；不在代码目录时，配置了 GitLab 同步的服务端会在后台 clone "
                                               "同步范围内唯一匹配的项目并提示稍后重试（可传项目名或 group/项目 完整路径）"},
     "module": {"type": "string", "description": "配合 repo 指定模块相对路径"},
-    "branch": {"type": "string", "description": "MCP 指定代码分支；有 git_url 时同时用于 clone，之后优先按此分支建立 worktree/索引；不传才使用环境默认分支"},
+    "branch": {"type": "string", "description": "优先按此分支建立 worktree/索引；不传则使用环境默认分支"},
     "align": {"type": "string", "enum": ["deploy", "head"],
               "description": "deploy（默认）：按 pod 所属 ReplicaSet 首条日志时间取当时分支上的提交；head：分支最新"},
     "commit": {"type": "string", "description": "显式指定 commit/ref，优先于 align"},
@@ -158,7 +158,7 @@ CODE_TARGET_PROPS = {
 }
 
 CLONE_PROPS = {
-    "git_url": {"type": "string", "description": "索引不存在时手动 clone 的 GitLab http(s) 地址；仅管理员可用，token 不会写入仓库配置"},
+    "git_url": {"type": "string", "description": "索引不存在时手动 clone 的 GitLab http(s) 地址；仅管理员可用，可用 branch 指定 clone 分支，token 不会写入仓库配置"},
     "access_token": {"type": "string", "description": "GitLab access token；仅用于本次 clone，通过内存环境传递，不会写入日志或 remote URL"},
     "repo_name": {"type": "string", "description": "clone 后的本地仓库名；不传则从 git_url 文件名推断"},
 }
@@ -171,7 +171,7 @@ TOOLS += [
                             "grep": {"type": "string", "description": "按应用/仓库/模块名过滤"}})},
     {"name": "code_locate",
      "description": "把异常堆栈定位到对应环境分支（默认按部署时间对齐）的源码，返回业务帧的文件:行号与代码片段；"
-                    "未给 host/service/repo 时按堆栈帧推断仓库。只读，不改动用户工作区",
+                    "未给 host/service/repo 时按堆栈帧推断仓库；prepare=true 时可准备服务端 worktree 和索引",
      "inputSchema": schema(dict(CODE_TARGET_PROPS,
                                 stack={"type": "string", "description": "异常堆栈文本（elk_search full=true 的输出即可）"},
                                 context={"type": "integer", "description": "片段上下文行数，默认 3"},
@@ -180,8 +180,7 @@ TOOLS += [
                            ["stack"])},
     {"name": "code_prepare",
      "description": "为某环境的服务准备只读 worktree（独立目录，detached，不影响用户工作区，默认跟随分支 HEAD），"
-                    "检查 GitNexus 索引是否存在且与 worktree 一致，缺失/过期时后台增量构建。"
-                    "索引不存在且传入 git_url/access_token 时，会先以管理员权限安全 clone GitLab 仓库，再继续准备索引。",
+                    "检查 GitNexus 索引是否存在且与 worktree 一致，缺失/过期时后台增量构建。",
      "inputSchema": schema(dict(CODE_TARGET_PROPS,
                                 **CLONE_PROPS, index={"type": "boolean", "description": "false 时不触发索引构建，默认 true"}))},
 ]
@@ -190,7 +189,7 @@ TOOLS += [
 TOOLS.append(
     {"name": "code_repos",
      "description": "GitLab 仓库同步状态：同步范围、上次/下次同步时间、失败项与已同步仓库清单。"
-                    "新建仓库还没同步到、code_* 报找不到仓库时查看；sync=true 立即在后台同步一次",
+                    "新建仓库还没同步到、code_* 报找不到仓库时查看",
      "inputSchema": schema({"grep": {"type": "string", "description": "按仓库名/路径过滤清单"},
                             "sync": {"type": "boolean",
                                      "description": "立即触发一次后台同步（团队服务中仅管理员可用）"}})})
@@ -198,14 +197,19 @@ TOOLS.append(
 TOOLS.append(
     {"name": "elk_doctor",
      "description": "elk MCP 自检：配置/凭据可用性、各环境连通性与关键字段、git/gitnexus 依赖、服务→代码映射覆盖率、"
-                    "缓存 worktree 与 GitNexus 索引健康、MCP 进程是否运行旧代码、近 N 天调用日志与 Claude Code MCP 日志的错误分类。"
-                    "fix=true 时只自动修复缓存与运行时状态；配置、凭据与代码问题只给出处理建议",
-     "inputSchema": schema({"fix": {"type": "boolean", "description": "执行安全修复，默认 false 只诊断"},
+                    "缓存 worktree 与 GitNexus 索引健康、MCP 进程是否运行旧代码、近 N 天调用日志与 Claude Code MCP 日志的错误分类。",
+     "inputSchema": schema({"fix": {"type": "boolean", "description": "修复缓存与运行时状态；配置、凭据与代码问题只给出建议，默认 false 只诊断"},
                             "connectivity": {"type": "boolean", "description": "是否检查 ELK 连通性与服务映射，默认 true"},
                             "confirm_production": {"type": "boolean",
                                                    "description": "仅当用户明确要求时为 true，此时也检查生产环境连通性"},
                             "days": {"type": "integer", "description": "日志分析天数，默认 7"}})})
 
+
+# code_services 也可能触发后台缓存清理。新增工具须显式确认其副作用。
+_READ_ONLY_TOOLS = {"elk_envs", "elk_ping", "elk_fields", "elk_indices", "elk_search",
+                    "elk_trace", "elk_agg", "elk_query_dsl"}
+for tool in TOOLS:
+    tool["annotations"] = {"readOnlyHint": tool["name"] in _READ_ONLY_TOOLS}
 
 TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
 

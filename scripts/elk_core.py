@@ -74,7 +74,10 @@ LEVEL_IN_MESSAGE = re.compile(r"(?:^|[\s\]|-])(TRACE|DEBUG|INFO|WARN|WARNING|ERR
 _RELATED_CACHE = {}          # env 名 → (时间, {名称: 索引通配})
 _PROFILE_CACHE = {}          # (env 名, 索引) → (时间, 字段映射覆盖)
 
-# 输出脱敏：手机号、身份证号
+# 截取摘要时额外保留最长身份证号及右侧边界，供脱敏规则判断。
+_MASK_LOOKAHEAD = 19
+
+# 输出脱敏：手机号、身份证号（替换保持字符数，格式化预算可在脱敏前计算）
 MASK_RULES = [
     (re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)"), r"\1****\2"),
     (re.compile(r"(?<![\dA-Za-z])(\d{6})\d{8}(\d{3}[\dXx])(?![\dA-Za-z])"), r"\1********\2"),
@@ -1037,7 +1040,33 @@ def _level_in_message(msg):
     return m.group(1) if m else None
 
 
-def format_hits(env, hits, tz, full=False, width=300, show_source=False, columns=None):
+class _OutputFull(Exception):
+    """预算已用尽，切换到摘要。"""
+
+
+def _check_length(length, limit):
+    if limit is not None and length > limit:
+        raise _OutputFull()
+
+
+def _check_value(value, limit):
+    """在序列化前检查长度下界，避免编码器一次复制超长字符串或容器。"""
+    if isinstance(value, str):
+        size = len(value)
+    elif isinstance(value, (list, dict)):
+        size = len(value)
+        _check_length(size, limit)
+        for key in value:
+            size += _check_value(key, limit - size)
+            if isinstance(value, dict):
+                size += _check_value(value[key], limit - size)
+    else:
+        size = 0
+    _check_length(size, limit)
+    return size
+
+
+def format_hits(env, hits, tz, full=False, width=300, show_source=False, columns=None, limit=None, preview=False):
     """按 columns 逐列展示（字段逻辑名或原始字段名）；message/时间/级别不加括号。"""
     f = env["_fields"]
     if isinstance(columns, str):
@@ -1045,13 +1074,33 @@ def format_hits(env, hits, tz, full=False, width=300, show_source=False, columns
     cols = [f.get(c, c) for c in (columns or env.get("columns") or DEFAULT_COLUMNS)]
     time_cols = {f["time"], f["time"] + ".keyword", f["timestamp"]}
     out = []
+    used = 0
+
+    def append(line):
+        nonlocal used
+        used += len(line) + bool(out)
+        _check_length(used, limit)
+        out.append(line)
+
     for h in hits:
         s = h.get("_source", {})
         parts = []
+        available = limit - used if limit is not None else None
         for c in cols:
             v = dig(s, c)
             if v is None and c.endswith(".keyword"):
                 v = dig(s, c[:-len(".keyword")])  # keyword 子字段不在 _source 中
+            if available is not None:
+                if c == f["message"] and isinstance(v, str) and not full and width > 0:
+                    if not preview:
+                        _check_length(min(len(v), width), available)
+                    v = v[:min(width + (_MASK_LOOKAHEAD if preview else 0), available + _MASK_LOOKAHEAD)]
+                try:
+                    _check_value(v, available)
+                except _OutputFull:
+                    if not preview:
+                        raise
+                    v = v[:available + _MASK_LOOKAHEAD] if isinstance(v, str) else "…"
             if c in time_cols:
                 parts.append(str(v or fmt_ts(dig(s, f["timestamp"]), tz)))
             elif c == f["level"]:
@@ -1059,17 +1108,30 @@ def format_hits(env, hits, tz, full=False, width=300, show_source=False, columns
             elif c == f["message"]:
                 msg = str(v or "")
                 if not full and width > 0:
-                    msg = msg.replace("\n", " ⏎ ")[:width]
+                    msg = msg[:width + (_MASK_LOOKAHEAD if preview else 0)].replace("\n", " ⏎ ")
+                    if not preview:
+                        msg = msg[:width]
                 parts.append(msg)
             else:
                 parts.append("[%s]" % ("-" if v in (None, "") else v))
-        out.append(" ".join(parts))
+            if available is not None:
+                available -= len(parts[-1]) + (len(parts) > 1)
+                if preview and available <= 0:
+                    break
+                _check_length(0, available)
+        line = " ".join(parts)
+        if preview:
+            # 先脱敏，再截断，避免截断身份证或手机号后使规则失配。
+            return mask(env, line)[:limit]
+        append(line)
         if full:
             stack = dig(s, f["stack"])
             if stack:
-                out.append("    " + str(stack).replace("\n", "\n    "))
+                if limit is not None:
+                    _check_value(stack, limit - used)
+                append("    " + str(stack).replace("\n", "\n    "))
             if show_source:
-                out.append("    _index=%s _id=%s" % (h.get("_index"), h.get("_id")))
+                append("    _index=%s _id=%s" % (h.get("_index"), h.get("_id")))
     return mask(env, "\n".join(out))
 
 
@@ -1233,24 +1295,45 @@ def search_result(env, p, tz, interactive=True):
     return r
 
 
-def format_result(r, p, tz):
+def format_result(r, p, tz, limit=None):
     env = r["env"]
     head = "# env=%s index=%s total=%s shown=%d took=%sms" % (
         env["_name"], r["index"], r["total"], len(r["hits"]), r["took"])
+    if limit is not None:
+        _check_length(len(head) + sum(len(n) + 1 for n in r["notes"]) + 1, limit)
     head = "\n".join([head] + r["notes"])
+    remaining = None if limit is None else limit - len(head) - 1
+    _check_length(0, remaining)
+    if p.get("json") and remaining is not None:
+        sources = [h.get("_source") for h in r["hits"]]
+        _check_value(sources, remaining)
+        chunks = []
+        for chunk in json.JSONEncoder(ensure_ascii=False, indent=2).iterencode(sources):
+            _check_length(len(chunk), remaining)
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return head + "\n" + mask(env, "".join(chunks))
     if p.get("json"):
         return head + "\n" + mask(env, json.dumps(
             [h.get("_source") for h in r["hits"]], ensure_ascii=False, indent=2))
     return head + "\n" + format_hits(env, r["hits"], tz, p.get("full"), int(p.get("width", 300)),
-                                     p.get("show_source"), p.get("columns"))
+                                     p.get("show_source"), p.get("columns"), limit=remaining)
 
 
-def budgeted_result(r, p, tz, budget, extra=(), fetched=None):
-    text = "\n".join([format_result(r, p, tz)] + list(extra))
-    if not budget or len(text) <= budget:
+def budgeted_result(r, p, tz, budget, extra=(), fetched=None, *, follow=None):
+    try:
+        text = format_result(r, p, tz, budget or None)
+        if follow:
+            extra = follow(budget - len(text) if budget else None)
+        if extra:
+            extra = list(extra)
+            if budget:
+                _check_length(sum(len(line) + 1 for line in extra), budget - len(text))
+            text = "\n".join([text, *extra])
         return text
-    if p.get("json"):
-        raise ElkError("JSON 超出输出预算，请调小 size 或缩小 since/until 后重试")
+    except _OutputFull:
+        if p.get("json"):
+            raise ElkError("JSON 超出输出预算，请调小 size 或缩小 since/until 后重试")
     hits = r["hits"]
     env = r["env"]
     fields = env["_fields"]
@@ -1263,7 +1346,7 @@ def budgeted_result(r, p, tz, budget, extra=(), fetched=None):
     note = "# 输出已缩略；调小 size 或缩小 since/until 查看明细"
     if any("timed_out=true" in n for n in r["notes"]):
         note += "（查询超时，结果不完整）"
-    if extra:
+    if follow or extra:
         note += "（关联追踪输出已省略）"
     header = "# total=%s fetched=%d shown=" % (r["total"], len(hits) if fetched is None else fetched)
     remaining = budget - len(header) - len(str(len(hits))) - len(note) - 1
@@ -1272,10 +1355,18 @@ def budgeted_result(r, p, tz, budget, extra=(), fetched=None):
         if remaining < 12:
             break
         line = format_hits(env, [hits[i]], tz, full=False, width=remaining,
-                           columns=p.get("columns"))
+                           columns=p.get("columns"), limit=remaining, preview=True)
         stack = dig(hits[i].get("_source", {}), fields["stack"]) if p.get("full") else None
         if stack:
-            line += " " + mask(env, str(stack).partition("\n")[0])
+            if not isinstance(stack, str):
+                try:
+                    _check_value(stack, remaining)
+                    stack = str(stack)
+                except _OutputFull:
+                    stack = "…"
+            end = remaining + _MASK_LOOKAHEAD
+            newline = stack.find("\n", 0, end)
+            line += " " + mask(env, stack[:newline if newline >= 0 else end])
         if len(line) >= remaining:
             line = line[:remaining - 2] + "…"
         rows[i] = line
@@ -1315,23 +1406,33 @@ def _shift_iso(value, minutes):
     return dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def follow_related(env, hits, p, tz, interactive=True):
+def follow_related(env, hits, p, tz, interactive=True, limit=None):
     """链路（traceId）日志 → 业务 ID → 关联索引：算法等服务不透传 traceId，只能靠 detectId 等业务 ID 串起来。
     时间窗口取链路首条前 1 分钟到末条后 30 分钟（异步回调通常在这之内）。"""
+    lines = []
+
+    def append(line):
+        nonlocal limit
+        if limit is not None:
+            _check_length(len(line) + 1, limit)
+            limit -= len(line) + 1
+        lines.append(line)
+
     related = related_indices(env, interactive)
     if not related or not hits:
         return []
     ids = follow_ids(env, hits)
     keys = env.get("follow_keys") or DEFAULT_FOLLOW_KEYS
     if not ids:
-        return ["# —— 关联索引：链路日志中没有找到业务 ID（%s），未做跨索引追踪；可用 FOLLOW_KEYS 配置 ——"
-                % (keys if isinstance(keys, str) else ",".join(keys[:4]) + "…")]
+        append("# —— 关联索引：链路日志中没有找到业务 ID（%s），未做跨索引追踪；可用 FOLLOW_KEYS 配置 ——"
+                % (keys if isinstance(keys, str) else ",".join(keys[:4]) + "…"))
+        return lines
     stamps = sorted(t for t in (_ts(env, h) for h in hits) if t)
     q = {"query": " OR ".join('"%s"' % v for _, v in ids), "size": FOLLOW_SHOW_ALL,
          "since": (_shift_iso(stamps[0], -1) if stamps else None) or p.get("since") or "7d",
          "until": (_shift_iso(stamps[-1], 30) if stamps else None) or p.get("until")}
     label = ", ".join("%s=%s" % kv for kv in ids)
-    lines = ["# —— 关联索引（按业务 ID 跨索引追踪：%s，%s ~ %s）——" % (label, q["since"], q["until"])]
+    append("# —— 关联索引（按业务 ID 跨索引追踪：%s，%s ~ %s）——" % (label, q["since"], q["until"]))
     found = False
     for name, pattern in related.items():
         try:
@@ -1349,14 +1450,14 @@ def follow_related(env, hits, p, tz, interactive=True):
                 shown = _merge_hits(env, [first, bad, last], FOLLOW_SHOW_ALL)
                 desc = "开头 %d 条、ERROR/WARN %d 条、最后 %d 条" % (len(first), len(bad), len(last))
         except ElkError as e:
-            lines.append("# %s(%s) 检索失败：%s" % (name, pattern, str(e).splitlines()[0]))
+            append("# %s(%s) 检索失败：%s" % (name, pattern, str(e).splitlines()[0]))
             continue
-        lines.append("# %s(%s) 共 %d 条，以下为%s；完整明细：elk_search index=%s query='%s' since=%s until=%s"
+        append("# %s(%s) 共 %d 条，以下为%s；完整明细：elk_search index=%s query='%s' since=%s until=%s"
                      % (name, pattern, total, desc, name, q["query"], q["since"], q["until"]))
-        lines.append(format_hits(renv, shown, tz, p.get("full"), int(p.get("width", 300)),
-                                 p.get("show_source"), p.get("columns")))
+        append(format_hits(renv, shown, tz, p.get("full"), int(p.get("width", 300)),
+                                 p.get("show_source"), p.get("columns"), limit=limit))
     if not found:
-        lines.append("# 关联索引（%s）中没有这些业务 ID 的日志" % ", ".join(related))
+        append("# 关联索引（%s）中没有这些业务 ID 的日志" % ", ".join(related))
     return lines
 
 
@@ -1377,10 +1478,11 @@ def op_trace(env, p, tz, interactive=True, budget=0):
         selected.update(warnings[:10] + warnings[-10:])
         note = "# 摘要：从本次取回的 %d 条中展示 %d 条；保留首尾和 WARN/ERROR 样本" % (len(hits), len(selected))
         view = dict(r, hits=[hits[i] for i in sorted(selected)], notes=r["notes"] + [note])
-    extra = []
+    follow = None
     if related_mode(p) != "off" and not p.get("index") and not p.get("json"):
-        extra = follow_related(env, r["hits"], p, tz, interactive)
-    return budgeted_result(view, p, tz, budget, extra, fetched=len(r["hits"]))
+        def follow(limit):
+            return follow_related(env, r["hits"], p, tz, interactive, limit=limit)
+    return budgeted_result(view, p, tz, budget, fetched=len(r["hits"]), follow=follow)
 
 
 def agg_body(env, p, tz):

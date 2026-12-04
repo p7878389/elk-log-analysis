@@ -67,7 +67,22 @@ class HttpTransport(unittest.TestCase):
             _, result = self.request(self.rpc("tools/list"))
         props = {t["name"]: t["inputSchema"]["properties"] for t in result["result"]["tools"]}
         self.assertNotIn("git_url", props["code_locate"])
-        self.assertIn("git_url", props["code_prepare"])
+        for key in ("git_url", "access_token", "repo_name"):
+            self.assertNotIn(key, props["code_prepare"])
+        self.assertNotIn("sync", props["code_repos"])
+        self.assertNotIn("fix", props["elk_doctor"])
+        self.assertNotIn("confirm_production", props["elk_search"])
+        tools = {t["name"]: t for t in result["result"]["tools"]}
+        self.assertTrue(tools["elk_trace"]["annotations"]["readOnlyHint"])
+        self.assertFalse(tools["code_locate"]["annotations"]["readOnlyHint"])
+        admin = dict(reader, admin=True, prod=True)
+        with patch.object(http.TOKENS, "lookup", return_value=admin):
+            _, result = self.request(self.rpc("tools/list"))
+        admin_props = {t["name"]: t["inputSchema"]["properties"] for t in result["result"]["tools"]}
+        self.assertIn("git_url", admin_props["code_prepare"])
+        self.assertIn("sync", admin_props["code_repos"])
+        self.assertIn("fix", admin_props["elk_doctor"])
+        self.assertIn("confirm_production", admin_props["elk_search"])
         self.assertEqual(props["elk_trace"]["since"]["default"], "7d")
         self.assertEqual(props["elk_trace"]["size"]["default"], 500)
 

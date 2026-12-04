@@ -179,6 +179,24 @@ def restrict(req, user):
     return dict(req, params=params), None
 
 
+_ADMIN_PARAMS = {"code_prepare": frozenset(mcp.CLONE_PROPS), "code_repos": {"sync"}, "elk_doctor": {"fix"}}
+
+
+def visible_tools(tools, user):
+    for tool in tools:
+        name = tool["name"]
+        if name in DISABLED or (name.startswith("code_") and not user["code"]):
+            continue
+        hidden = set() if user["admin"] else set(_ADMIN_PARAMS.get(name, ()))
+        if not user["prod"]:
+            hidden.add("confirm_production")
+        schema = tool["inputSchema"]
+        props = schema["properties"]
+        if hidden.intersection(props):
+            tool = dict(tool, inputSchema=dict(schema, properties={k: v for k, v in props.items() if k not in hidden}))
+        yield tool
+
+
 def process(req, user):
     error = mcp.request_error(req)
     if error:
@@ -205,8 +223,7 @@ def process(req, user):
         log("%s %s env=%s %s %dms" % (user["name"], p.get("name"), (p.get("arguments") or {}).get("env") or "-",
                                       "ERR" if err else "ok", (time.time() - start) * 1000))
     elif req.get("method") == "tools/list" and msg:
-        msg["result"] = {"tools": [t for t in msg["result"]["tools"] if t["name"] not in DISABLED
-                                   and (user["code"] or not t["name"].startswith("code_"))]}
+        msg["result"] = {"tools": list(visible_tools(msg["result"]["tools"], user))}
     return msg
 
 
