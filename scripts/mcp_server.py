@@ -105,15 +105,15 @@ TOOLS = [
                             "pattern": {"type": "string", "description": "索引、索引别名或通配，默认环境 index"},
                             "limit": {"type": "integer"}})},
     {"name": "elk_search", "description": "按时间/关键字/级别/服务等检索日志明细；按 query/host/trace 检索时同时检查关联索引",
-     "inputSchema": schema(dict(FILTER_PROPS, trace={"type": "string", "description": "traceId"},
+     "inputSchema": schema(dict(FILTER_PROPS, trace={"type": "string", "description": "traceId"}, trace_id={"type": "string", "description": "trace 的别名"},
                                 related=RELATED_PROP, **OUTPUT_PROPS))},
     {"name": "elk_trace", "description": "按 traceId 串联全链路日志（时间正序，默认近 7 天），"
                                          "再按链路中的 detectId 等业务 ID 到关联索引（如算法日志）跨索引追踪",
-     "inputSchema": schema(dict({**FILTER_PROPS, **OUTPUT_PROPS}, trace_id={"type": "string"}, related=RELATED_PROP,
+     "inputSchema": dict(schema(dict({**FILTER_PROPS, **OUTPUT_PROPS}, trace={"type": "string", "description": "trace_id 的别名"}, trace_id={"type": "string"}, related=RELATED_PROP,
                                 summary={"type": "boolean", "description": "精简主链路文本，保留已取回记录的首尾和 WARN/ERROR 样本；json 优先"},
                                 since=dict(FILTER_PROPS["since"], default="7d", description="起始时间，支持相对时长或绝对时间，默认近 7 天"),
-                                size=dict(OUTPUT_PROPS["size"], default=500, description="主链路取回条数，默认 500，受环境 max_size 限制")),
-                           ["trace_id"])},
+                                size=dict(OUTPUT_PROPS["size"], default=500, description="主链路取回条数，默认 500，受环境 max_size 限制"))),
+                           anyOf=[{"required": ["trace_id"]}, {"required": ["trace"]}])},
     {"name": "elk_agg",
      "description": "聚合统计：field 做 TopN；interval 做时间趋势；两者同时给则按时间分桶再 TopN。"
                     "field 需为 keyword 类型（text 字段用 xxx.keyword），也可用逻辑名 level/service/logger/host",
@@ -269,6 +269,24 @@ def resolve_env(a):
     return env
 
 
+def log_budget():
+    try:
+        value = int(os.environ.get("ELK_MCP_MAX_CHARS", "40000"))
+        if value == 0 or value >= 128:
+            return value
+    except ValueError:
+        pass
+    raise core.ElkError("ELK_MCP_MAX_CHARS 必须为 0（关闭）或至少 128 个字符")
+
+
+def checked_number(value, key, low, high):
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
+        value = int(value)
+    if type(value) is not int or not low <= value <= high:
+        raise core.ElkError("%s 必须是 %d 到 %d 之间的整数" % (key, low, high))
+    return value
+
+
 def handle_tool(name, a):
     if name not in TOOL_NAMES:
         raise core.ElkError("未知工具: %s" % name)
@@ -297,17 +315,37 @@ def handle_tool(name, a):
         return core.op_fields(env, a.get("index"), a.get("grep"), interactive=ia)
     if name == "elk_indices":
         return core.op_indices(env, a.get("pattern"), code.int_arg(a, "limit", 50), interactive=ia)
-    if name == "elk_search":
-        return core.op_search(env, a, tz, interactive=ia)
-    if name == "elk_trace":
-        p = dict(a, trace=a["trace_id"])
+    if name in ("elk_search", "elk_trace"):
+        p = dict(a)
+        for key in ("trace", "trace_id"):
+            if key in p and (not isinstance(p[key], str) or not p[key].strip()):
+                raise core.ElkError("%s 必须是非空字符串" % key)
+        if "trace_id" in p:
+            if "trace" in p and p["trace"] != p["trace_id"]:
+                raise core.ElkError("trace 与 trace_id 必须一致")
+            p["trace"] = p["trace_id"]
+        if "size" in p:
+            p["size"] = checked_number(p["size"], "size", 1, int(env.get("max_size", 500)))
+        if name == "elk_search":
+            return core.op_search(env, p, tz, interactive=ia, budget=log_budget())
+        if "trace" not in p:
+            raise core.ElkError("缺少必填参数 trace_id（也可传 trace）")
         p.setdefault("since", "7d")
         p.setdefault("size", 500)
-        return core.op_trace(env, p, tz, interactive=ia)
+        return core.op_trace(env, p, tz, interactive=ia, budget=log_budget())
     if name == "elk_agg":
         p = dict(a, tz=a.get("tz") or "+08:00")
+        if "top" in p:
+            p["top"] = checked_number(p["top"], "top", 1, 200)
         return core.op_agg(env, p, tz, interactive=ia)
     if name == "elk_query_dsl":
+        if not isinstance(a.get("body"), dict):
+            raise core.ElkError("body 必须是 JSON 对象")
+        if "size" in a["body"]:
+            # DSL 支持 size=0 聚合，超出环境上限由现有护栏收紧。
+            v = a["body"]["size"]
+            if type(v) is not int or v < 0:
+                raise core.ElkError("body.size 必须是非负整数")
         body = dsl_guard.prepare(env, a, tz)
         api = a.get("api") or "_search"
         if api == "_search":

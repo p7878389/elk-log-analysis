@@ -1245,8 +1245,46 @@ def format_result(r, p, tz):
                                      p.get("show_source"), p.get("columns"))
 
 
-def op_search(env, p, tz, interactive=True):
-    return format_result(search_result(env, p, tz, interactive), p, tz)
+def budgeted_result(r, p, tz, budget, extra=(), fetched=None):
+    text = "\n".join([format_result(r, p, tz)] + list(extra))
+    if not budget or len(text) <= budget:
+        return text
+    if p.get("json"):
+        raise ElkError("JSON 超出输出预算，请调小 size 或缩小 since/until 后重试")
+    hits = r["hits"]
+    env = r["env"]
+    fields = env["_fields"]
+
+    def priority(i):
+        src = hits[i].get("_source", {})
+        level = dig(src, fields["level"]) or _level_in_message(dig(src, fields["message"]))
+        return (str(level).upper() not in ("WARN", "ERROR"), i not in (0, len(hits) - 1), i)
+
+    note = "# 输出已缩略；调小 size 或缩小 since/until 查看明细"
+    if any("timed_out=true" in n for n in r["notes"]):
+        note += "（查询超时，结果不完整）"
+    if extra:
+        note += "（关联追踪输出已省略）"
+    header = "# total=%s fetched=%d shown=" % (r["total"], len(hits) if fetched is None else fetched)
+    remaining = budget - len(header) - len(str(len(hits))) - len(note) - 1
+    rows = {}
+    for i in sorted(range(len(hits)), key=priority):
+        if remaining < 12:
+            break
+        line = format_hits(env, [hits[i]], tz, full=False, width=remaining,
+                           columns=p.get("columns"))
+        stack = dig(hits[i].get("_source", {}), fields["stack"]) if p.get("full") else None
+        if stack:
+            line += " " + mask(env, str(stack).partition("\n")[0])
+        if len(line) >= remaining:
+            line = line[:remaining - 2] + "…"
+        rows[i] = line
+        remaining -= len(line) + 1
+    return "\n".join([header + str(len(rows))] + [rows[i] for i in sorted(rows)] + [note])
+
+
+def op_search(env, p, tz, interactive=True, budget=0):
+    return budgeted_result(search_result(env, p, tz, interactive), p, tz, budget)
 
 
 # ---------------------------------------------------------------- 跨索引追踪
@@ -1322,7 +1360,7 @@ def follow_related(env, hits, p, tz, interactive=True):
     return lines
 
 
-def op_trace(env, p, tz, interactive=True):
+def op_trace(env, p, tz, interactive=True, budget=0):
     """按 traceId 串联链路；related 不为 off 且未指定 index 时，再按链路中的业务 ID 跨索引追踪关联索引。"""
     r = search_result(env, p, tz, interactive)
     view = r
@@ -1339,11 +1377,10 @@ def op_trace(env, p, tz, interactive=True):
         selected.update(warnings[:10] + warnings[-10:])
         note = "# 摘要：从本次取回的 %d 条中展示 %d 条；保留首尾和 WARN/ERROR 样本" % (len(hits), len(selected))
         view = dict(r, hits=[hits[i] for i in sorted(selected)], notes=r["notes"] + [note])
-    out = format_result(view, p, tz)
-    if related_mode(p) == "off" or p.get("index") or p.get("json"):
-        return out
-    extra = follow_related(env, r["hits"], p, tz, interactive)
-    return "\n".join([out] + extra) if extra else out
+    extra = []
+    if related_mode(p) != "off" and not p.get("index") and not p.get("json"):
+        extra = follow_related(env, r["hits"], p, tz, interactive)
+    return budgeted_result(view, p, tz, budget, extra, fetched=len(r["hits"]))
 
 
 def agg_body(env, p, tz):
